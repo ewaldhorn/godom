@@ -128,6 +128,15 @@ Key methods on `Handle`:
 | `StartLoop(fn func()) (stop func())` | Drives a 60 FPS render loop via `requestAnimationFrame` using a plain Go callback |
 | `StartAnimationLoop(cb js.Value) (stop func())` | Drives a 60 FPS render loop via `requestAnimationFrame` using a raw `js.Value` callback |
 
+**WebGL2 & HiDPI**
+
+| Function | Description |
+|---|---|
+| `DefaultWebGLContextOptions() WebGLContextOptions` | Returns default WebGL2 context attributes (`Alpha`, `Antialias`, `Depth`, `PremultipliedAlpha`) |
+| `CanvasGetWebGL2Context(canvas Handle, opts ...WebGLContextOptions) Handle` | Acquires a `"webgl2"` rendering context, returning `Invalid` if unavailable |
+| `DevicePixelRatio() float64` | Returns `window.devicePixelRatio`, defaulting to `1.0` |
+| `CanvasResizeToDisplaySize(canvas Handle) (width, height int, resized bool)` | Resizes a canvas backing bitmap to match its CSS dimensions scaled by DPR |
+
 #### `Context2D`
 
 `dom` also exports a `Context2D` struct that wraps the HTML5 canvas 2D rendering context for direct JS canvas API calls:
@@ -260,6 +269,50 @@ The sample rate constant `sound.SampleRate` is `44100.0`. Allocate a `[]float32`
 
 ---
 
+### 6. `canvas_cmd`
+
+The [`canvas_cmd`](canvas_cmd/canvas_cmd.go) package records full frame Canvas2D operations into a fixed capacity 1 MiB byte arena (`Buffer`) and replays them in JS with a single call to `domCanvasCmdFlush` in `docs/app.js`.
+
+| Method | Description |
+|---|---|
+| `NewBuffer() *Buffer` | Allocates a reusable 1 MiB command arena |
+| `Reset()` | Rewinds the buffer, `OpCount()`, and `Overflowed()` flag at frame start |
+| `OpCount() int` / `Overflowed() bool` | Reports recorded command count and whether capacity was exceeded |
+| `Flush(ctx dom.Handle)` | Copies recorded bytes to JS and replays them onto `ctx` (no op if empty or overflowed) |
+| `BakeBegin` / `BakeEnd` / `DrawSprite` | Renders static artwork once into offscreen sprite canvases and blits them cheaply each frame |
+
+---
+
+### 7. `webgl`, `webgl/quads`, and `webgl/atlas`
+
+#### `webgl`
+
+The [`webgl`](webgl/buffer.go) package provides a zero dependency batched WebGL2 command buffer with an embedded JS dispatcher ([`dispatcher.js`](webgl/dispatcher.js)) and per context `WeakMap` resource tables.
+
+* **Strongly typed handles ([`handles.go`](webgl/handles.go))**: `BufferID`, `VertexArrayID`, `ProgramID`, `TextureID`, `FramebufferID`, `RenderbufferID`, `UniformID`, `CanvasSourceID`.
+* **Context & synchronous setup ([`context.go`](webgl/context.go))**: `NewContext(gl dom.Handle)` installs the embedded JS dispatcher automatically (apps with strict CSP headers can also include `webgl/dispatcher.js` via `<script>`). `CompileProgram(vertSrc, fragSrc)` compiles and links shaders synchronously and returns full shader or program info logs on failure. `RegisterSource(src)` registers a DOM canvas, image, or video handle for batched texture uploads.
+* **Command arena ([`buffer.go`](webgl/buffer.go))**: `NewCommandBuffer(capacity ...int)` defaults to 2 MiB (`DefaultCapacity`), short circuits cleanly on overflow, and reuses a persistent JS `Uint8Array` transfer buffer across `Flush(ctx)` calls to eliminate per frame JS allocations.
+
+#### `webgl/quads`
+
+The [`webgl/quads`](webgl/quads/quads.go) package layers a unified GLSL ES 3.00 instanced signed distance field renderer (`Renderer`) over `webgl`. Each `QuadInstance` is 96 bytes (`24` `float32` fields) and supports solid rounded boxes with borders (`ModeSolid`), alpha tinted text masks (`ModeTextMask`), RGBA textured quads (`ModeTexture`), directional blurred drop shadows (`ModeShadow`), and nested per instance clipping (`PushClip` / `PopClip`).
+
+#### `webgl/atlas`
+
+The [`webgl/atlas`](webgl/atlas/atlas.go) package rasterizes glyphs and text runs on demand into an offscreen Canvas2D surface using native browser font shaping, shelf packs them into an RGBA8 atlas texture, and emits a single `TexSubImage2DSource` upload via `UploadIfDirty(cmd)` whenever new glyphs are cached (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `ResetIfFull`).
+
+---
+
+### 8. `ui`
+
+The [`ui`](ui/tree.go) package builds a zero allocation hybrid retained state and immediate mode layout layer on top of `webgl/quads` and `webgl/atlas`.
+
+* **Reusable arena and fluent builders ([`tree.go`](ui/tree.go))**: `Frame` holds a flat `[]Node` slice reset each rendered frame (`Reset()`). Value type `View` builders (`Div`, `Spacer`, `Text`, `Button`, `Row`, `Col`, `Grow`, `Fill`, `Pad`, `Gap`, `Clip`, `ScrollY`, `Bg`, `HoverBg`, `Border`, `Radius`, `Shadow`, `OnClick`, `OnWheel`, `Child`, `Children`) mutate the arena with zero heap allocations.
+* **Two pass layout and hit testing ([`layout.go`](ui/layout.go))**: `Layout` runs bottom up intrinsic measurement followed by top down placement. `HitTest`, `UpdateHover`, `DispatchClick`, and `DispatchWheel` route pointer events in reverse paint order while respecting `Clip` bounds and `ScrollY`.
+* **Dirty tracked lifecycle ([`app.go`](ui/app.go))**: `NewApp(canvas, renderFn)` wires pointer, wheel, and resize listeners and runs `Step()` inside `dom.StartLoop`. Clean idle frames skip layout, vertex generation, and WebGL2 flush completely.
+
+---
+
 ## Development Workflow
 
 ### Compiling the Demo
@@ -321,6 +374,15 @@ Clearing a `1920×1080` pixel buffer:
 |---|---|---|
 | Naive byte-by-byte loop | ~3.45 ms | Sets each RGBA pixel individually |
 | Optimised exponential copy | ~0.15 ms | **~22× faster** — used in `ClearScreen()` |
+
+#### WebGL2 batching benchmark results
+
+Issuing 100 WebGL2 operations per frame against a mock `WebGL2RenderingContext`:
+
+| Approach | Time/op | Allocs/op | Notes |
+|---|---|---|---|
+| Direct `syscall/js` calls (`BenchmarkWebGLDirectCalls`) | ~39.3 µs | 0 | 100 individual WASM to JS crossings |
+| Batched `webgl.CommandBuffer` (`BenchmarkWebGLBatchedCmd`) | ~5.5 µs | 1 | **~7× faster** using 1 crossing and a reused JS `Uint8Array` |
 
 Results will vary by CPU and Node.js version. These were captured on a standard developer laptop under Node.js with WASM.
 

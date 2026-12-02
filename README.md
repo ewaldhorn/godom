@@ -226,10 +226,15 @@ func main() {
 ## Packages
 
 | Package | Purpose |
-|---------|---------|
-| **`dom`** | Global handles (`Document`, `Body`, `Head`). Element CRUD: `CreateElement`, `GetElementByID`, `AddElementTo`. Visibility: `Hide`, `Show`. Events: `AddEventListener`, `StartAnimationLoop`. Canvas bootstrap: `CanvasCreate`, `CanvasGetContext`, `Context2D` wrapper. Utilities: `AddNewStyleElement`, `Log`, `Alert`. |
-| **`html`** | Fluent tag builder for `Div`, `Span`, `Button`, `Input`, `Form`, `Table`, `H1`–`H6`, `Ul`/`Ol`/`Li`, `A`, `Img`, `Br`, `Hr`, and more. Chainable: `.Class()`, `.ID()`, `.Text()`, `.HTML()`, `.Attr()`, `.Child()`, `.On()`, `.AppendTo()`, `.Build()`. |
+|---|---|
+| **`dom`** | Global handles (`Window`, `Document`, `Body`, `Head`). Element CRUD: `CreateElement`, `GetElementByID`, `AddElementTo`. Visibility: `Hide`, `Show`. Events: `On`, `OnEvent`, `OnClick`, `OnByID`, `StartLoop`, `AddEventListener`, `StartAnimationLoop`. Canvas bootstrap & HiDPI: `CanvasCreate`, `CanvasGetContext`, `CanvasGetWebGL2Context`, `DevicePixelRatio`, `CanvasResizeToDisplaySize`, `Context2D` wrapper. Utilities: `AddNewStyleElement`, `Log`, `Alert`. |
+| **`html`** | Fluent tag builder for `Div`, `Span`, `Button`, `Input`, `Form`, `Table`, `H1`–`H6`, `Ul`/`Ol`/`Li`, `A`, `Img`, `Br`, `Hr`, and more. Chainable: `.Class()`, `.ID()`, `.Text()`, `.HTML()`, `.Attr()`, `.Child()`, `.OnClick()`, `.OnEvent()`, `.On()`, `.AppendTo()`, `.Build()`. |
 | **`canvas`** | Pixel canvas with a Go-side `[]byte` buffer. Draw with `Line`, `Circle`, `FilledCircle`, `BorderCircle`, `Rectangle`, `FilledRectangle`, `Triangle`, `PutPixel`, `GetPixel`, then commit everything to the browser in one call with `Render()`. Every drawing primitive has a `Colour*` variant that takes a colour inline. |
+| **`canvas_cmd`** | Retained binary Canvas2D command arena (`Buffer`) flushing shapes, gradients, text, and baked offscreen sprites in one WASM to JS crossing (`Flush`). |
+| **`webgl`** | Zero dependency batched WebGL2 command buffer (`Context`, `CommandBuffer`), strongly typed resource handles, synchronous `CompileProgram` error reporting, and an embedded JS dispatcher with a reusable `Uint8Array` transfer buffer. |
+| **`webgl/quads`** | Instanced signed distance field quad renderer (`Renderer`, `QuadInstance`, `Box`) drawing rounded boxes, borders, drop shadows, textured quads, and nested per instance clip stacks in one `DrawElementsInstanced` call. |
+| **`webgl/atlas`** | Canvas2D to WebGL2 glyph atlas (`Atlas`) using native browser font shaping (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `UploadIfDirty`) to keep `.wasm` binaries small. |
+| **`ui`** | Zero allocation immediate mode fluent layout builder (`Frame`, `View`, `App`) with retained Go state dirty tracking, two pass box and Flexbox layout, hit testing, and idle frame skipping. |
 | **`colour`** | RGBA struct with presets (`White`, `Black`, `Empty`). `IsEmpty()`, `ConvertToGrayscale()`. Seedable PRNG: `RandomColour()`, `Seed()`. Construct custom colours as `colour.Colour{R: 255, G: 0, B: 0, A: 255}`. |
 | **`sound`** | Audio pre-rendering: `FillClick` generates a triangle-wave click buffer suitable for low-latency browser playback via the Web Audio API. |
 
@@ -264,6 +269,7 @@ This repository includes a feature-rich, high-performance synthwave physics and 
 * **Canvas One:** Interactive synthwave render running Bresenham line and circle algorithms.
 * **Canvas Two:** Real-time elastic ball physics simulation updating at 60 FPS.
 * **Canvas Three:** Neo-neon 16-step drum machine sequencer with AudioWorklet synthesizer loops.
+* **Canvas Four:** Animated grove and pond scene rendered through `canvas_cmd` in a single WASM to JS flush per frame.
 
 ---
 
@@ -288,6 +294,39 @@ npx http-server . -p 9001
 ```
 Then open `http://localhost:9001`.
 
+### `webgl_demo`: Batched instanced WebGL2 quads
+
+Renders 256 animated, rotated rounded quads using raw GLSL ES 3.00 and `webgl.CommandBuffer` with HiDPI resizing and a live HUD showing commands batched into one WASM to JS call per frame.
+
+**Build and run:**
+```bash
+cd examples/webgl_demo
+chmod +x build.sh && ./build.sh
+npx http-server dist -p 9002
+```
+
+### `webgl_cards`: SDF cards, glyph atlas, and clipped scroll viewport
+
+Combines `webgl/quads` and `webgl/atlas` to draw rounded cards, borders, drop shadows, crisp HiDPI text, and a 24 row clipped scrolling list in a single `DrawElementsInstanced` call.
+
+**Build and run:**
+```bash
+cd examples/webgl_cards
+chmod +x build.sh && ./build.sh
+npx http-server dist -p 9003
+```
+
+### `webgl_ui`: Hybrid retained state and immediate mode GPU UI
+
+Demonstrates `ui.App` with retained Go state, dirty tracking (skipping idle frames completely), fluent zero allocation layouts (`Div`, `Button`, `Text`, `Spacer`), hover and click routing, theme switching, and wheel scrolling.
+
+**Build and run:**
+```bash
+cd examples/webgl_ui
+chmod +x build.sh && ./build.sh
+npx http-server dist -p 9004
+```
+
 ---
 
 ## Tutorials
@@ -300,7 +339,7 @@ I also have some basic tutorials I'm working on in the [`conversions/`](conversi
 
 ## Benchmarking
 
-The `benchmarks/` directory contains the code used to validate key performance decisions in this library — for example, the exponential copy strategy behind `ClearScreen()` which is ~22× faster than a naive pixel loop at 1920×1080.
+The `benchmarks/` directory contains the code used to validate key performance decisions in this library: for example, the exponential copy strategy behind `ClearScreen()` is ~22× faster than a naive pixel loop at 1920×1080, and batching 100 WebGL2 operations via `webgl.CommandBuffer` is ~7× faster than issuing individual `syscall/js` calls.
 
 See [`benchmarks/README.md`](benchmarks/README.md) for the results and what they mean for your usage.
 

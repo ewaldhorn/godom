@@ -44,6 +44,27 @@ At 60 FPS you have ~16.7 ms per frame. A naive clear alone would consume ~21% of
 
 ---
 
+## Batched WebGL2 Commands: Why Batching Matters
+
+Every `syscall/js` call crosses the WASM to JS boundary, boxes Go arguments, and performs dynamic method lookup in JavaScript. In a WebGL2 render loop that binds buffers, updates uniforms, and issues draw calls dozens or hundreds of times per frame, crossing the boundary per call adds significant overhead.
+
+`webgl.CommandBuffer` packs fire and forget WebGL2 calls into a preallocated Go byte arena and transfers them once per frame through a single persistent JS `Uint8Array`, reducing an entire frame to one WASM to JS crossing.
+
+### Benchmark results
+
+Issuing 100 WebGL2 operations per frame (`useProgram`, `uniform4f`, and `drawElementsInstanced` against a noop mock `WebGL2RenderingContext` under Node.js / WebAssembly):
+
+| Approach | Time/op | Allocs/op | Relative speed |
+|---|---|---|---|
+| Direct `syscall/js` calls (`BenchmarkWebGLDirectCalls`) | ~39.3 µs | 0 | baseline |
+| Batched `webgl.CommandBuffer` (`BenchmarkWebGLBatchedCmd`) | ~5.5 µs | 1 | **~7× faster** |
+
+### Practical takeaway
+
+Even against a noop mock context, batching cuts boundary overhead by roughly 7×. In real browsers where WebGL2 performs driver validation and dynamic UI scenes issue many uniform and buffer updates, pairing `webgl.CommandBuffer` with instanced rendering (`webgl/quads`) keeps full frame submissions fast and predictable.
+
+---
+
 ## Running the Benchmarks Yourself
 
 If you want to reproduce these results or benchmark your own usage, see the **Running Benchmarks** section in [DEVELOPER.md](../DEVELOPER.md).
