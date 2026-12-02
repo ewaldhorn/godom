@@ -271,6 +271,7 @@ This repository includes a feature-rich, high-performance synthwave physics and 
 * **Canvas Two:** Real-time elastic ball physics simulation updating at 60 FPS.
 * **Canvas Three:** Neo-neon 16-step drum machine sequencer with AudioWorklet synthesizer loops.
 * **Canvas Four:** Animated grove and pond scene rendered through `canvas_cmd` in a single WASM to JS flush per frame.
+* **Canvas Five:** Interactive 64 cube 3D synthwave prism field rendered through `webgl` and `webgl/glmath` in one batched WebGL2 flush per frame.
 
 ---
 

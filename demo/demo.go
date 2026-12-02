@@ -32,6 +32,7 @@ const (
 	cbCanvasInteract uint32 = iota
 	cbDrumCanvasClick
 	cbCanvasFourInteract
+	cbCanvasFiveInteract
 )
 
 // ------------------------------------------------------------------------------------------------
@@ -129,6 +130,7 @@ func onAnimationTick() {
 	updateCanvasTwo()
 	performDemoOnCanvasThree()
 	updateCanvasFour()
+	updateCanvasFive()
 }
 
 func onAddSomethingClick() {
@@ -281,6 +283,8 @@ func registerEventListeners() {
 			onDrumCanvasClick()
 		case cbCanvasFourInteract:
 			onCanvasFourInteraction()
+		case cbCanvasFiveInteract:
+			onCanvasFiveInteraction()
 		default:
 			dom.Log("go_invoke_callback: unknown callback id " + strconv.FormatUint(uint64(id), 10))
 		}
@@ -310,6 +314,7 @@ func main() {
 	initCanvasTwo()
 	initCanvasThree()
 	initCanvasFour()
+	initCanvasFive()
 
 	sound.FillClick(clickBuffer[:])
 

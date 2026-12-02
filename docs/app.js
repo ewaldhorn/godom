@@ -6,6 +6,7 @@ const CALLBACKS = Object.freeze({
   CANVAS_INTERACT: 0,
   DRUM_CANVAS_CLICK: 1,
   CANVAS_FOUR_INTERACT: 2,
+  CANVAS_FIVE_INTERACT: 3,
 });
 
 // Retained draw-command buffer dispatcher (canvas_cmd package). Walks a packed byte buffer
@@ -359,6 +360,7 @@ function initializeInteractions() {
   bindCanvasInteraction("canvasTwoDiv", CALLBACKS.CANVAS_INTERACT, true);
   bindCanvasInteraction("canvasThreeDiv", CALLBACKS.DRUM_CANVAS_CLICK, false);
   bindCanvasInteraction("canvasFourDiv", CALLBACKS.CANVAS_FOUR_INTERACT, false);
+  bindCanvasInteraction("canvasFiveDiv", CALLBACKS.CANVAS_FIVE_INTERACT, true);
 
   // Show controls as flex
   const controls = document.getElementById("controls");

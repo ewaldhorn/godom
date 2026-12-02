@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Godom — A Go WebAssembly DOM utility library demo featuring canvas drawing primitives, interactive physics simulation, a drum sequencer, and a grove & pond scene rendered via batched Canvas2D commands." />
+    <meta name="description" content="Godom: A Go WebAssembly DOM utility library demo featuring canvas drawing primitives, interactive physics simulation, a drum sequencer, a grove and pond scene rendered via batched Canvas2D commands, and a 3D prism field rendered via batched WebGL2 commands." />
     <script src="wasm_exec.js"></script>
     <title>Godom Demo</title>
     <link href="styles.css" rel="stylesheet" />
@@ -52,6 +52,14 @@
       <div class="canvas-hint">Click the pond to make ripples!</div>
       <div class="canvas-controls">
         <span id="canvasFourHud" class="canvas-hud"></span>
+      </div>
+    </div>
+
+    <!-- Canvas Five: Neon Prism Field, rendered via batched WebGL2 commands -->
+    <div id="canvasFiveDiv" class="canvas-container canvas-interactive canvas-smooth" title="Click or drag to send a neon shockwave across the 3D cubes!">
+      <div class="canvas-hint">Click or drag to send a neon shockwave!</div>
+      <div class="canvas-controls">
+        <span id="canvasFiveHud" class="canvas-hud"></span>
       </div>
     </div>
 
