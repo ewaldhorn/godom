@@ -48,8 +48,18 @@ func init() {
 					className: "",
 					innerText: "",
 					innerHTML: "",
+					width: 0,
+					height: 0,
+					clientWidth: 0,
+					clientHeight: 0,
 					style: {
 						display: ""
+					},
+					getContext: function(type, attrs) {
+						if (type === "webgl2" || type === "2d") {
+							return { type: type, attrs: attrs || null };
+						}
+						return null;
 					},
 					children: [],
 					listeners: {},
@@ -472,5 +482,61 @@ func TestAnimationLoop(t *testing.T) {
 
 	if !called {
 		t.Error("expected animation loop callback to be called")
+	}
+}
+
+func TestWebGL2AndHiDPIHelpers(t *testing.T) {
+	Init()
+
+	cv := CreateElement("canvas")
+	glDefault := CanvasGetWebGL2Context(cv)
+	if !glDefault.IsValid() {
+		t.Fatal("expected valid mock webgl2 context with default call")
+	}
+	if got := glDefault.Get("type"); got != "webgl2" {
+		t.Errorf("expected context type webgl2, got %q", got)
+	}
+
+	opts := DefaultWebGLContextOptions()
+	glOpts := CanvasGetWebGL2Context(cv, opts)
+	if !glOpts.IsValid() {
+		t.Fatal("expected valid mock webgl2 context with explicit options")
+	}
+	attrs := js.Value(glOpts).Get("attrs")
+	if !attrs.Get("alpha").Bool() || !attrs.Get("antialias").Bool() || !attrs.Get("depth").Bool() || !attrs.Get("premultipliedAlpha").Bool() {
+		t.Errorf("unexpected default WebGL attributes: %v", attrs)
+	}
+	if attrs.Get("powerPreference").String() != "default" {
+		t.Errorf("expected powerPreference default, got %q", attrs.Get("powerPreference").String())
+	}
+	if CanvasGetWebGL2Context(Invalid).IsValid() {
+		t.Error("expected Invalid canvas to return Invalid webgl2 context")
+	}
+
+	// Test DevicePixelRatio default and override.
+	prevDPR := js.Global().Get("devicePixelRatio")
+	defer js.Global().Set("devicePixelRatio", prevDPR)
+
+	js.Global().Set("devicePixelRatio", js.Undefined())
+	if dpr := DevicePixelRatio(); dpr != 1.0 {
+		t.Errorf("expected default DPR 1.0, got %v", dpr)
+	}
+
+	js.Global().Set("devicePixelRatio", 2.0)
+	if dpr := DevicePixelRatio(); dpr != 2.0 {
+		t.Errorf("expected DPR 2.0, got %v", dpr)
+	}
+
+	// Test CanvasResizeToDisplaySize.
+	cv.Set("clientWidth", 300)
+	cv.Set("clientHeight", 150)
+	w, h, resized := CanvasResizeToDisplaySize(cv)
+	if !resized || w != 600 || h != 300 {
+		t.Fatalf("expected resize to (600, 300, true), got (%d, %d, %v)", w, h, resized)
+	}
+
+	w2, h2, resized2 := CanvasResizeToDisplaySize(cv)
+	if resized2 || w2 != 600 || h2 != 300 {
+		t.Fatalf("expected second call without size change to return (600, 300, false), got (%d, %d, %v)", w2, h2, resized2)
 	}
 }

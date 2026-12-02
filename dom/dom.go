@@ -483,6 +483,100 @@ func CanvasGetContext(canvas Handle) Handle {
 	return Handle(js.Value(canvas).Call("getContext", "2d"))
 }
 
+// WebGLContextOptions configures attributes passed to canvas.getContext("webgl2", opts).
+type WebGLContextOptions struct {
+	Alpha                 bool
+	Antialias             bool
+	Depth                 bool
+	Stencil               bool
+	PremultipliedAlpha    bool
+	PreserveDrawingBuffer bool
+	PowerPreference       string
+}
+
+// DefaultWebGLContextOptions returns sensible WebGL2 context defaults.
+func DefaultWebGLContextOptions() WebGLContextOptions {
+	return WebGLContextOptions{
+		Alpha:              true,
+		Antialias:          true,
+		Depth:              true,
+		PremultipliedAlpha: true,
+		PowerPreference:    "default",
+	}
+}
+
+// CanvasGetWebGL2Context retrieves the WebGL2 rendering context of the canvas.
+// Returns Invalid if the handle is invalid or WebGL2 is unavailable.
+func CanvasGetWebGL2Context(canvas Handle, opts ...WebGLContextOptions) Handle {
+	if !canvas.IsValid() {
+		return Invalid
+	}
+	var gl js.Value
+	if len(opts) > 0 {
+		o := opts[0]
+		attrs := map[string]any{
+			"alpha":                 o.Alpha,
+			"antialias":             o.Antialias,
+			"depth":                 o.Depth,
+			"stencil":               o.Stencil,
+			"premultipliedAlpha":    o.PremultipliedAlpha,
+			"preserveDrawingBuffer": o.PreserveDrawingBuffer,
+		}
+		if o.PowerPreference != "" {
+			attrs["powerPreference"] = o.PowerPreference
+		}
+		gl = js.Value(canvas).Call("getContext", "webgl2", attrs)
+	} else {
+		gl = js.Value(canvas).Call("getContext", "webgl2")
+	}
+	h := Handle(gl)
+	if h.IsValid() {
+		return h
+	}
+	return Invalid
+}
+
+// DevicePixelRatio returns window.devicePixelRatio, defaulting to 1.0 if unavailable or nonpositive.
+func DevicePixelRatio() float64 {
+	v := js.Global().Get("devicePixelRatio")
+	if v.IsUndefined() || v.IsNull() {
+		return 1.0
+	}
+	dpr := v.Float()
+	if dpr <= 0 {
+		return 1.0
+	}
+	return dpr
+}
+
+// CanvasResizeToDisplaySize synchronizes the backing bitmap dimensions of canvas with its CSS
+// display size scaled by DevicePixelRatio. It returns the resulting pixel width, height, and
+// whether a resize occurred.
+func CanvasResizeToDisplaySize(canvas Handle) (width, height int, resized bool) {
+	if !canvas.IsValid() {
+		return 0, 0, false
+	}
+	v := js.Value(canvas)
+	curW := v.Get("width").Int()
+	curH := v.Get("height").Int()
+	cssW := v.Get("clientWidth").Int()
+	cssH := v.Get("clientHeight").Int()
+	if cssW <= 0 || cssH <= 0 {
+		return curW, curH, false
+	}
+
+	dpr := DevicePixelRatio()
+	targetW := max(int(float64(cssW)*dpr+0.5), 1)
+	targetH := max(int(float64(cssH)*dpr+0.5), 1)
+
+	if curW != targetW || curH != targetH {
+		v.Set("width", targetW)
+		v.Set("height", targetH)
+		return targetW, targetH, true
+	}
+	return curW, curH, false
+}
+
 // ------------------------------------------------------------------------------------------------
 // StartAnimationLoop drives a 60 FPS animation cycle via requestAnimationFrame.
 // It returns a stop function; calling it halts the loop and releases the JS closure.
