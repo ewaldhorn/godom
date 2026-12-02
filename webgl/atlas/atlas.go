@@ -22,6 +22,35 @@ type Key struct {
 	DPR  int
 }
 
+// FontKey uniquely identifies cached font line metrics by CSS font and scaled DPR.
+type FontKey struct {
+	Font string
+	DPR  int
+}
+
+// FontMetrics stores font ascent and descent in logical CSS pixels.
+type FontMetrics struct {
+	Ascent  float64
+	Descent float64
+}
+
+// GlyphKey uniquely identifies a cached individual rune glyph by font, rune, and scaled DPR.
+type GlyphKey struct {
+	Font string
+	Rune rune
+	DPR  int
+}
+
+// GlyphEntry stores the packed atlas UV coordinates and layout metrics for a single rune glyph.
+type GlyphEntry struct {
+	U0, V0, U1, V1 float32
+	PixelW, PixelH float32
+	Width, Height  float32
+	Advance        float32
+	OffsetX        float32
+	LineHeight     float32
+}
+
 // Entry stores the packed atlas UV coordinates and logical CSS metrics for a cached string.
 type Entry struct {
 	U0, V0, U1, V1 float32
@@ -45,9 +74,11 @@ type Atlas struct {
 	srcID  webgl.CanvasSourceID
 	tex    webgl.TextureID
 
-	entries map[Key]Entry
-	dirty   bool
-	full    bool
+	entries     map[Key]Entry
+	glyphs      map[GlyphKey]GlyphEntry
+	fontMetrics map[FontKey]FontMetrics
+	dirty       bool
+	full        bool
 }
 
 // New allocates an offscreen Canvas2D atlas surface and records WebGL2 texture initialization
@@ -77,16 +108,18 @@ func New(gl *webgl.Context, cmd *webgl.CommandBuffer, width, height int) *Atlas 
 	cmd.TexImage2DBytes(webgl.TEXTURE_2D, 0, int32(webgl.RGBA8), int32(width), int32(height), 0, webgl.RGBA, webgl.UNSIGNED_BYTE, nil)
 
 	return &Atlas{
-		width:   width,
-		height:  height,
-		padding: defaultPadding,
-		cursorX: defaultPadding,
-		cursorY: defaultPadding,
-		canvas:  cv,
-		ctx2d:   ctx2d,
-		srcID:   srcID,
-		tex:     tex,
-		entries: make(map[Key]Entry, 256),
+		width:       width,
+		height:      height,
+		padding:     defaultPadding,
+		cursorX:     defaultPadding,
+		cursorY:     defaultPadding,
+		canvas:      cv,
+		ctx2d:       ctx2d,
+		srcID:       srcID,
+		tex:         tex,
+		entries:     make(map[Key]Entry, 256),
+		glyphs:      make(map[GlyphKey]GlyphEntry, 512),
+		fontMetrics: make(map[FontKey]FontMetrics, 16),
 	}
 }
 
@@ -99,8 +132,8 @@ func (a *Atlas) Width() int { return a.width }
 // Height returns the backing pixel height of the atlas.
 func (a *Atlas) Height() int { return a.height }
 
-// Count returns the number of cached entries currently in the atlas.
-func (a *Atlas) Count() int { return len(a.entries) }
+// Count returns the number of cached entries and glyphs currently in the atlas.
+func (a *Atlas) Count() int { return len(a.entries) + len(a.glyphs) }
 
 // Dirty reports whether new glyphs have been drawn since the last UploadIfDirty call.
 func (a *Atlas) Dirty() bool { return a.dirty }
@@ -118,6 +151,33 @@ func readMetric(metrics js.Value, name string, fallback float64) float64 {
 		return fallback
 	}
 	return f
+}
+
+func readNonNegMetric(metrics js.Value, name string, fallback float64) float64 {
+	v := metrics.Get(name)
+	if v.IsUndefined() || v.IsNull() {
+		return fallback
+	}
+	f := v.Float()
+	if f < 0 {
+		return fallback
+	}
+	return f
+}
+
+func (a *Atlas) getFontMetrics(font string, dpr float64) FontMetrics {
+	key := FontKey{Font: font, DPR: int(dpr*100 + 0.5)}
+	if fm, ok := a.fontMetrics[key]; ok {
+		return fm
+	}
+	c := js.Value(a.ctx2d)
+	c.Set("font", font)
+	m := c.Call("measureText", "Hgypq")
+	ascent := readMetric(m, "fontBoundingBoxAscent", readMetric(m, "actualBoundingBoxAscent", 14.0))
+	descent := readMetric(m, "fontBoundingBoxDescent", readMetric(m, "actualBoundingBoxDescent", 4.0))
+	fm := FontMetrics{Ascent: ascent, Descent: descent}
+	a.fontMetrics[key] = fm
+	return fm
 }
 
 func (a *Atlas) allocRect(w, h int) (x, y int, ok bool) {
@@ -197,6 +257,96 @@ func (a *Atlas) EnsureText(font, text string, dpr float64) (Entry, bool) {
 	return entry, true
 }
 
+// EnsureGlyph returns cached UV coordinates and glyph metrics for a single rune, rasterizing
+// it onto the offscreen Canvas2D surface on a cache miss.
+func (a *Atlas) EnsureGlyph(font string, r rune, dpr float64) (GlyphEntry, bool) {
+	dpr = max(dpr, 1.0)
+	key := GlyphKey{Font: font, Rune: r, DPR: int(dpr*100 + 0.5)}
+	if g, ok := a.glyphs[key]; ok {
+		return g, true
+	}
+
+	fm := a.getFontMetrics(font, dpr)
+	const marginPx = 2
+	ph := max(int(math.Ceil((fm.Ascent+fm.Descent)*dpr))+marginPx*2, 1)
+	lineH := float32(ph) / float32(dpr)
+
+	ch := string(r)
+	c := js.Value(a.ctx2d)
+	c.Set("font", font)
+	m := c.Call("measureText", ch)
+	advance := readMetric(m, "width", 8.0)
+
+	if r == ' ' || r == '\t' {
+		entry := GlyphEntry{
+			Advance:    float32(advance),
+			LineHeight: lineH,
+		}
+		a.glyphs[key] = entry
+		return entry, true
+	}
+
+	leftBearing := readNonNegMetric(m, "actualBoundingBoxLeft", 0.0)
+	rightBearing := readNonNegMetric(m, "actualBoundingBoxRight", advance)
+	glyphCSSW := max(advance, leftBearing+rightBearing)
+	pw := max(int(math.Ceil(glyphCSSW*dpr))+marginPx*2, 1)
+
+	px, py, ok := a.allocRect(pw, ph)
+	if !ok {
+		a.full = true
+		return GlyphEntry{}, false
+	}
+
+	c.Call("save")
+	c.Call("setTransform", dpr, 0, 0, dpr, 0, 0)
+	c.Set("font", font)
+	c.Set("fillStyle", "#ffffff")
+	c.Set("textBaseline", "alphabetic")
+	c.Call("fillText", ch, float64(px+marginPx)/dpr+leftBearing, float64(py+marginPx)/dpr+fm.Ascent)
+	c.Call("restore")
+
+	invW := float32(1.0) / float32(a.width)
+	invH := float32(1.0) / float32(a.height)
+	entry := GlyphEntry{
+		U0:         float32(px) * invW,
+		V0:         float32(py) * invH,
+		U1:         float32(px+pw) * invW,
+		V1:         float32(py+ph) * invH,
+		PixelW:     float32(pw),
+		PixelH:     float32(ph),
+		Width:      float32(pw) / float32(dpr),
+		Height:     lineH,
+		Advance:    float32(advance),
+		OffsetX:    -float32(marginPx)/float32(dpr) - float32(leftBearing),
+		LineHeight: lineH,
+	}
+	a.glyphs[key] = entry
+	a.dirty = true
+	return entry, true
+}
+
+// MeasureTextRun caches all glyphs in text and returns the total logical width and line height.
+func (a *Atlas) MeasureTextRun(font, text string, dpr float64) (w, h float32) {
+	if text == "" {
+		return 0, 0
+	}
+	dpr = max(dpr, 1.0)
+	for _, r := range text {
+		g, ok := a.EnsureGlyph(font, r, dpr)
+		if ok {
+			w += g.Advance
+			h = max(h, g.LineHeight)
+		}
+	}
+	if h == 0 {
+		fm := a.getFontMetrics(font, dpr)
+		const marginPx = 2
+		ph := max(int(math.Ceil((fm.Ascent+fm.Descent)*dpr))+marginPx*2, 1)
+		h = float32(ph) / float32(dpr)
+	}
+	return w, h
+}
+
 // UploadIfDirty emits a single TexSubImage2DSource command if new glyphs were rasterized.
 func (a *Atlas) UploadIfDirty(cmd *webgl.CommandBuffer) {
 	if !a.dirty {
@@ -210,6 +360,8 @@ func (a *Atlas) UploadIfDirty(cmd *webgl.CommandBuffer) {
 // Clear resets the shelf packer, empties the cache, and clears the offscreen Canvas2D surface.
 func (a *Atlas) Clear() {
 	clear(a.entries)
+	clear(a.glyphs)
+	clear(a.fontMetrics)
 	a.cursorX = a.padding
 	a.cursorY = a.padding
 	a.shelfH = 0

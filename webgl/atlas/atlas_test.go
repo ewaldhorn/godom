@@ -151,3 +151,62 @@ func TestAtlasShelfWrappingAndFull(t *testing.T) {
 		t.Fatal("expected allocation to succeed after ResetIfFull")
 	}
 }
+
+func TestAtlasGlyphCacheAndBaseline(t *testing.T) {
+	mockGL := newMockGL()
+	ctx := webgl.NewContext(dom.Handle(mockGL))
+	cmd := webgl.NewCommandBuffer(4096)
+
+	a := New(ctx, cmd, 512, 512)
+	cmd.Flush(ctx)
+
+	w1, h1 := a.MeasureTextRun("14px sans-serif", "Frames: 1", 2.0)
+	if w1 <= 0 || h1 <= 0 {
+		t.Fatalf("expected positive run dimensions, got (%v, %v)", w1, h1)
+	}
+	if !a.Dirty() {
+		t.Fatal("expected Dirty=true after first MeasureTextRun")
+	}
+
+	// "Frames: 1" has 9 runes, 1 of which is space ' ', so fillText must only run 8 times.
+	ctx2d := js.Value(a.ctx2d)
+	if got := ctx2d.Get("fillCalls").Int(); got != 8 {
+		t.Fatalf("expected 8 fillText calls (skipping space), got %d", got)
+	}
+
+	cmd.Reset()
+	a.UploadIfDirty(cmd)
+	cmd.Flush(ctx)
+	if a.Dirty() {
+		t.Fatal("expected Dirty=false after UploadIfDirty")
+	}
+
+	// Adding digit '2' should draw exactly 1 new glyph.
+	w2, h2 := a.MeasureTextRun("14px sans-serif", "Frames: 2", 2.0)
+	if h2 != h1 || w2 != w1 {
+		t.Fatalf("expected consistent line height and width, got (%v, %v) vs (%v, %v)", w2, h2, w1, h1)
+	}
+	if got := ctx2d.Get("fillCalls").Int(); got != 9 {
+		t.Fatalf("expected 9 total fillText calls after '2', got %d", got)
+	}
+
+	cmd.Reset()
+	a.UploadIfDirty(cmd)
+	cmd.Flush(ctx)
+
+	// "Frames: 12" uses only already cached runes, so 0 new fillText calls and Dirty stays false.
+	w3, h3 := a.MeasureTextRun("14px sans-serif", "Frames: 12", 2.0)
+	if h3 != h1 || w3 <= w1 {
+		t.Fatalf("unexpected run dimensions for 'Frames: 12': (%v, %v)", w3, h3)
+	}
+	if a.Dirty() || ctx2d.Get("fillCalls").Int() != 9 {
+		t.Fatalf("expected zero new rasterizations for cached runes, dirty=%v fillCalls=%d", a.Dirty(), ctx2d.Get("fillCalls").Int())
+	}
+
+	// Verify all non-space glyphs share identical LineHeight.
+	gF, okF := a.EnsureGlyph("14px sans-serif", 'F', 2.0)
+	g1, ok1 := a.EnsureGlyph("14px sans-serif", '1', 2.0)
+	if !okF || !ok1 || gF.LineHeight != g1.LineHeight {
+		t.Fatalf("expected uniform LineHeight across glyphs, got %v vs %v", gF.LineHeight, g1.LineHeight)
+	}
+}

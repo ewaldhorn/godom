@@ -1,0 +1,541 @@
+// Package ui provides a zero allocation immediate mode layout builder backed by a retained
+// application state loop and batched WebGL2 rendering.
+package ui
+
+import (
+	"github.com/ewaldhorn/godom/colour"
+	"github.com/ewaldhorn/godom/webgl/quads"
+)
+
+// Direction controls main axis layout flow inside a container node.
+type Direction uint8
+
+const (
+	DirCol Direction = iota
+	DirRow
+)
+
+// Align controls cross axis alignment of children inside a container node.
+type Align uint8
+
+const (
+	AlignStretch Align = iota
+	AlignStart
+	AlignCenter
+	AlignEnd
+)
+
+// Justify controls main axis distribution of children when extra space remains.
+type Justify uint8
+
+const (
+	JustifyStart Justify = iota
+	JustifyCenter
+	JustifyEnd
+	JustifySpaceBetween
+)
+
+// Node stores layout, style, and interaction state inside a flat Frame arena.
+type Node struct {
+	Parent      int
+	FirstChild  int
+	LastChild   int
+	NextSibling int
+
+	Dir      Direction
+	Align    Align
+	Justify  Justify
+	StyleW   float32
+	StyleH   float32
+	MinW     float32
+	MinH     float32
+	MaxW     float32
+	MaxH     float32
+	FlexGrow float32
+	FillW    bool
+	FillH    bool
+
+	PadTop    float32
+	PadRight  float32
+	PadBottom float32
+	PadLeft   float32
+	Gap       float32
+
+	Clip    bool
+	ScrollY float32
+
+	Bg            [4]float32
+	HoverBg       [4]float32
+	Border        [4]float32
+	ShadowColor   [4]float32
+	HasHoverBg    bool
+	BorderWidth   float32
+	Radius        float32
+	ShadowBlur    float32
+	ShadowOffsetX float32
+	ShadowOffsetY float32
+
+	Text       string
+	Font       string
+	TextColor  [4]float32
+	TextCenter bool
+
+	ClickIdx int
+	WheelIdx int
+	Hovered  bool
+
+	textW      float32
+	textH      float32
+	intrinsicW float32
+	intrinsicH float32
+
+	OutX float32
+	OutY float32
+	OutW float32
+	OutH float32
+}
+
+// Frame is a reusable UI node arena reset on every rendered frame without heap churn.
+type Frame struct {
+	nodes       []Node
+	root        int
+	clicks      []func()
+	wheels      []func(float32)
+	lastHoverID int
+}
+
+// NewFrame allocates a reusable Frame arena with an optional initial node capacity.
+func NewFrame(initialCap ...int) *Frame {
+	capNodes := 256
+	if len(initialCap) > 0 && initialCap[0] > 0 {
+		capNodes = initialCap[0]
+	}
+	return &Frame{
+		nodes:       make([]Node, 0, capNodes),
+		root:        -1,
+		clicks:      make([]func(), 0, 32),
+		wheels:      make([]func(float32), 0, 8),
+		lastHoverID: -1,
+	}
+}
+
+// Reset rewinds the node and callback slices while keeping their allocated capacity.
+func (f *Frame) Reset() {
+	f.nodes = f.nodes[:0]
+	f.clicks = f.clicks[:0]
+	f.wheels = f.wheels[:0]
+	f.root = -1
+	f.lastHoverID = -1
+}
+
+// NodeCount returns the number of UI nodes allocated in the current frame.
+func (f *Frame) NodeCount() int { return len(f.nodes) }
+
+// Root returns the root node index, or -1 if empty.
+func (f *Frame) Root() int { return f.root }
+
+// NodeAt returns a pointer to the node at index id for inspection or testing.
+func (f *Frame) NodeAt(id int) *Node {
+	if id < 0 || id >= len(f.nodes) {
+		return nil
+	}
+	return &f.nodes[id]
+}
+
+// SetRoot explicitly marks v as the root view of the frame.
+func (f *Frame) SetRoot(v View) {
+	if v.f == f && v.id >= 0 && v.id < len(f.nodes) {
+		f.root = v.id
+	}
+}
+
+func (f *Frame) addNode(n Node) View {
+	id := len(f.nodes)
+	n.Parent = -1
+	n.FirstChild = -1
+	n.LastChild = -1
+	n.NextSibling = -1
+	n.ClickIdx = -1
+	n.WheelIdx = -1
+	f.nodes = append(f.nodes, n)
+	if f.root == -1 {
+		f.root = id
+	}
+	return View{f: f, id: id}
+}
+
+// Div creates a vertical container view.
+func (f *Frame) Div() View {
+	return f.addNode(Node{
+		Dir:   DirCol,
+		Align: AlignStretch,
+	})
+}
+
+// Spacer creates an expanding empty view with FlexGrow(1).
+func (f *Frame) Spacer() View {
+	return f.Div().Grow(1)
+}
+
+// Text creates a leaf view displaying a single line of text.
+func (f *Frame) Text(s string) View {
+	return f.addNode(Node{
+		Dir:       DirCol,
+		Align:     AlignStart,
+		Text:      s,
+		Font:      "14px sans-serif",
+		TextColor: [4]float32{0.95, 0.97, 1.0, 1.0},
+	})
+}
+
+// Button creates a padded, rounded interactive text button view.
+func (f *Frame) Button(label string) View {
+	return f.addNode(Node{
+		Dir:        DirRow,
+		Align:      AlignCenter,
+		Text:       label,
+		Font:       "600 14px sans-serif",
+		TextColor:  [4]float32{0.95, 0.97, 1.0, 1.0},
+		TextCenter: true,
+		PadLeft:    14,
+		PadRight:   14,
+		PadTop:     8,
+		PadBottom:  8,
+		Radius:     6,
+	})
+}
+
+// View is a lightweight value handle into a Frame node arena, supporting zero allocation
+// fluent chaining.
+type View struct {
+	f  *Frame
+	id int
+}
+
+// ID returns the underlying node index inside the Frame.
+func (v View) ID() int { return v.id }
+
+func (v View) node() *Node {
+	if v.f == nil || v.id < 0 || v.id >= len(v.f.nodes) {
+		return nil
+	}
+	return &v.f.nodes[v.id]
+}
+
+// Row arranges child views horizontally.
+func (v View) Row() View {
+	if n := v.node(); n != nil {
+		n.Dir = DirRow
+	}
+	return v
+}
+
+// Col arranges child views vertically.
+func (v View) Col() View {
+	if n := v.node(); n != nil {
+		n.Dir = DirCol
+	}
+	return v
+}
+
+// Align sets the cross axis alignment for children.
+func (v View) Align(a Align) View {
+	if n := v.node(); n != nil {
+		n.Align = a
+	}
+	return v
+}
+
+// AlignStart aligns children to the start of the cross axis.
+func (v View) AlignStart() View { return v.Align(AlignStart) }
+
+// AlignCenter centers children along the cross axis.
+func (v View) AlignCenter() View { return v.Align(AlignCenter) }
+
+// AlignEnd aligns children to the end of the cross axis.
+func (v View) AlignEnd() View { return v.Align(AlignEnd) }
+
+// AlignStretch stretches children across the cross axis.
+func (v View) AlignStretch() View { return v.Align(AlignStretch) }
+
+// Justify sets main axis child distribution.
+func (v View) Justify(j Justify) View {
+	if n := v.node(); n != nil {
+		n.Justify = j
+	}
+	return v
+}
+
+// JustifyCenter centers children along the main axis.
+func (v View) JustifyCenter() View { return v.Justify(JustifyCenter) }
+
+// JustifyEnd packs children at the end of the main axis.
+func (v View) JustifyEnd() View { return v.Justify(JustifyEnd) }
+
+// JustifyBetween distributes remaining space evenly between children.
+func (v View) JustifyBetween() View { return v.Justify(JustifySpaceBetween) }
+
+// W sets an explicit width in CSS pixels.
+func (v View) W(w float32) View {
+	if n := v.node(); n != nil {
+		n.StyleW = w
+	}
+	return v
+}
+
+// H sets an explicit height in CSS pixels.
+func (v View) H(h float32) View {
+	if n := v.node(); n != nil {
+		n.StyleH = h
+	}
+	return v
+}
+
+// Size sets both explicit width and height in CSS pixels.
+func (v View) Size(w, h float32) View {
+	if n := v.node(); n != nil {
+		n.StyleW = w
+		n.StyleH = h
+	}
+	return v
+}
+
+// MinW sets a minimum width in CSS pixels.
+func (v View) MinW(w float32) View {
+	if n := v.node(); n != nil {
+		n.MinW = w
+	}
+	return v
+}
+
+// MinH sets a minimum height in CSS pixels.
+func (v View) MinH(h float32) View {
+	if n := v.node(); n != nil {
+		n.MinH = h
+	}
+	return v
+}
+
+// MaxW sets a maximum width in CSS pixels.
+func (v View) MaxW(w float32) View {
+	if n := v.node(); n != nil {
+		n.MaxW = w
+	}
+	return v
+}
+
+// MaxH sets a maximum height in CSS pixels.
+func (v View) MaxH(h float32) View {
+	if n := v.node(); n != nil {
+		n.MaxH = h
+	}
+	return v
+}
+
+// Grow assigns a flex grow weight along the parent main axis.
+func (v View) Grow(factor float32) View {
+	if n := v.node(); n != nil {
+		n.FlexGrow = factor
+	}
+	return v
+}
+
+// FillW requests full available width from the parent container.
+func (v View) FillW() View {
+	if n := v.node(); n != nil {
+		n.FillW = true
+	}
+	return v
+}
+
+// FillH requests full available height from the parent container.
+func (v View) FillH() View {
+	if n := v.node(); n != nil {
+		n.FillH = true
+	}
+	return v
+}
+
+// Fill requests both full available width and height from the parent container.
+func (v View) Fill() View {
+	if n := v.node(); n != nil {
+		n.FillW = true
+		n.FillH = true
+	}
+	return v
+}
+
+// Pad applies uniform padding on all four sides.
+func (v View) Pad(all float32) View {
+	return v.PadTRBL(all, all, all, all)
+}
+
+// PadXY applies horizontal and vertical padding.
+func (v View) PadXY(hx, vy float32) View {
+	return v.PadTRBL(vy, hx, vy, hx)
+}
+
+// PadTRBL applies top, right, bottom, and left padding.
+func (v View) PadTRBL(top, right, bottom, left float32) View {
+	if n := v.node(); n != nil {
+		n.PadTop = top
+		n.PadRight = right
+		n.PadBottom = bottom
+		n.PadLeft = left
+	}
+	return v
+}
+
+// Gap sets spacing between adjacent child views along the main axis.
+func (v View) Gap(g float32) View {
+	if n := v.node(); n != nil {
+		n.Gap = g
+	}
+	return v
+}
+
+// Clip enables clipping of child rendering and hit testing to this view's bounding box.
+func (v View) Clip() View {
+	if n := v.node(); n != nil {
+		n.Clip = true
+	}
+	return v
+}
+
+// ScrollY applies a vertical scroll offset in CSS pixels to clipped children.
+func (v View) ScrollY(offset float32) View {
+	if n := v.node(); n != nil {
+		n.ScrollY = offset
+	}
+	return v
+}
+
+// Bg sets the background RGBA color using normalized floats.
+func (v View) Bg(col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.Bg = col
+	}
+	return v
+}
+
+// BgColour sets the background color from a godom colour.Colour.
+func (v View) BgColour(c colour.Colour) View {
+	return v.Bg(quads.ColorFromColour(c))
+}
+
+// HoverBg sets the background RGBA color displayed while hovered.
+func (v View) HoverBg(col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.HoverBg = col
+		n.HasHoverBg = true
+	}
+	return v
+}
+
+// HoverBgColour sets the hover background color from a godom colour.Colour.
+func (v View) HoverBgColour(c colour.Colour) View {
+	return v.HoverBg(quads.ColorFromColour(c))
+}
+
+// Border configures an inner border width and normalized RGBA color.
+func (v View) Border(width float32, col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.BorderWidth = width
+		n.Border = col
+	}
+	return v
+}
+
+// Radius sets the corner radius in CSS pixels.
+func (v View) Radius(r float32) View {
+	if n := v.node(); n != nil {
+		n.Radius = r
+	}
+	return v
+}
+
+// Shadow adds a directional drop shadow behind this view.
+func (v View) Shadow(offsetX, offsetY, blur float32, col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.ShadowOffsetX = offsetX
+		n.ShadowOffsetY = offsetY
+		n.ShadowBlur = blur
+		n.ShadowColor = col
+	}
+	return v
+}
+
+// Font sets the CSS font string used to measure and rasterize text in this view.
+func (v View) Font(font string) View {
+	if n := v.node(); n != nil {
+		n.Font = font
+	}
+	return v
+}
+
+// Color sets the text foreground RGBA color.
+func (v View) Color(col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.TextColor = col
+	}
+	return v
+}
+
+// TextCenter centers text horizontally inside the view's padded content box.
+func (v View) TextCenter() View {
+	if n := v.node(); n != nil {
+		n.TextCenter = true
+	}
+	return v
+}
+
+// OnClick registers a callback invoked when the view is clicked.
+func (v View) OnClick(fn func()) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.ClickIdx = len(v.f.clicks)
+		v.f.clicks = append(v.f.clicks, fn)
+	}
+	return v
+}
+
+// OnWheel registers a callback invoked when a mouse wheel event targets this view.
+func (v View) OnWheel(fn func(deltaY float32)) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.WheelIdx = len(v.f.wheels)
+		v.f.wheels = append(v.f.wheels, fn)
+	}
+	return v
+}
+
+// Child appends a single child view to this container.
+func (v View) Child(c View) View {
+	if v.f == nil || c.f != v.f || v.id == c.id {
+		return v
+	}
+	pn := v.node()
+	cn := c.node()
+	if pn == nil || cn == nil {
+		return v
+	}
+	cn.Parent = v.id
+	cn.NextSibling = -1
+	if pn.FirstChild == -1 {
+		pn.FirstChild = c.id
+		pn.LastChild = c.id
+	} else {
+		v.f.nodes[pn.LastChild].NextSibling = c.id
+		pn.LastChild = c.id
+	}
+	if v.f.root == c.id {
+		v.f.root = v.id
+	}
+	return v
+}
+
+// Children appends multiple child views to this container in order.
+func (v View) Children(cs ...View) View {
+	for _, c := range cs {
+		v.Child(c)
+	}
+	return v
+}
