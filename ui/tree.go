@@ -37,6 +37,15 @@ const (
 	JustifySpaceBetween
 )
 
+// Breakpoint classifies logical viewport width into responsive layout tiers.
+type Breakpoint uint8
+
+const (
+	BreakpointCompact Breakpoint = iota // width < 640px (phones)
+	BreakpointMedium                    // 640px <= width < 1024px (tablets)
+	BreakpointWide                      // width >= 1024px (desktops)
+)
+
 type textLine struct {
 	start int
 	end   int
@@ -52,6 +61,7 @@ type Node struct {
 	PrevSibling int
 
 	Dir      Direction
+	FlexWrap bool
 	Align    Align
 	Justify  Justify
 	StyleW   float32
@@ -154,6 +164,8 @@ type Frame struct {
 	lastHoverID int
 	measurer    TextMeasurer
 	dpr         float64
+	viewportW   float32
+	viewportH   float32
 }
 
 // NewFrame allocates a reusable Frame arena with an optional initial node capacity.
@@ -217,6 +229,30 @@ func (f *Frame) Theme() Theme { return f.theme }
 
 // SetTheme sets the active Theme for this Frame.
 func (f *Frame) SetTheme(t Theme) { f.theme = t }
+
+// SetViewport records logical CSS viewport dimensions for responsive layout and queries.
+func (f *Frame) SetViewport(w, h float32) {
+	f.viewportW = max(w, 0)
+	f.viewportH = max(h, 0)
+}
+
+// ViewportW returns the logical CSS viewport width recorded on this Frame.
+func (f *Frame) ViewportW() float32 { return f.viewportW }
+
+// ViewportH returns the logical CSS viewport height recorded on this Frame.
+func (f *Frame) ViewportH() float32 { return f.viewportH }
+
+// Breakpoint classifies the current ViewportW into compact, medium, or wide layout tiers.
+// Unset headless frames (ViewportW == 0) report BreakpointWide.
+func (f *Frame) Breakpoint() Breakpoint {
+	if f.viewportW > 0 && f.viewportW < 640 {
+		return BreakpointCompact
+	}
+	if f.viewportW >= 640 && f.viewportW < 1024 {
+		return BreakpointMedium
+	}
+	return BreakpointWide
+}
 
 // Mount renders a Component into this Frame and returns its resulting View.
 func (f *Frame) Mount(c Component) View {
@@ -497,6 +533,14 @@ func (v View) Row() View {
 func (v View) Col() View {
 	if n := v.node(); n != nil {
 		n.Dir = DirCol
+	}
+	return v
+}
+
+// FlexWrap enables multi line wrapping along the horizontal axis for DirRow containers.
+func (v View) FlexWrap() View {
+	if n := v.node(); n != nil {
+		n.FlexWrap = true
 	}
 	return v
 }

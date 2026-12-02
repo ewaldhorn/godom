@@ -205,8 +205,8 @@ func TestSelectAndModalOverlays(t *testing.T) {
 	f.Reset()
 	f.Div().Size(500, 400).Pad(20).Child(f.Mount(sel))
 	f.Layout(500, 400, 1.0, testMeasurer{})
-	// Option 2 ("South") sits inside the menu below the trigger (~y = 135).
-	f.DispatchClick(40, 130)
+	// Option 1 ("Central") sits inside the menu below the trigger on both compact and wide layouts.
+	f.DispatchClick(40, 150)
 	if sel.Selected == 0 || sel.Open {
 		t.Fatalf("expected option click to change Selected and close menu, sel=(%d, open=%v)", sel.Selected, sel.Open)
 	}
@@ -357,5 +357,60 @@ func TestCustomComponentAcrossThemes(t *testing.T) {
 
 	if !f.DispatchClick(60, 60) || gauge.tappedX != 50 || gauge.level != 0.5 {
 		t.Fatalf("expected click at (60, 60) -> local x=50, level=0.5, got (%v, %v)", gauge.tappedX, gauge.level)
+	}
+}
+
+func TestResponsiveModalSelectAndCompactTouchSizing(t *testing.T) {
+	f := ui.NewFrame(64)
+	f.SetViewport(360, 640)
+	if f.Breakpoint() != ui.BreakpointCompact {
+		t.Fatalf("expected 360x640 BreakpointCompact, got %d", f.Breakpoint())
+	}
+
+	checked := false
+	val := ""
+	sel := &Select{
+		Key:     "reg",
+		Label:   "Region",
+		Options: []string{"Alpha", "Beta"},
+		Width:   340,
+		Open:    true,
+	}
+	modal := &Modal{
+		Title: "Settings",
+		Width: 480,
+		Open:  true,
+	}
+
+	var btn, cb ui.View
+	f.Div().Size(360, 640).Pad(12).Gap(10).Children(
+		func() ui.View { btn = Button(f, "Save", VariantPrimary, nil); return btn }(),
+		func() ui.View { cb = Checkbox(f, "Alerts", &checked); return cb }(),
+		InputField(f, "in", "Host", &val, "", nil),
+		f.Mount(sel),
+	)
+	modal.Render(f, f.Text("Body"))
+	f.Layout(360, 640, 1.0, testMeasurer{})
+
+	if bn := f.NodeAt(btn.ID()); bn.OutH < 40 {
+		t.Fatalf("expected compact Button touch height >= 40, got %v", bn.OutH)
+	}
+	if cn := f.NodeAt(cb.ID()); cn.OutH < 40 {
+		t.Fatalf("expected compact Checkbox touch height >= 40, got %v", cn.OutH)
+	}
+
+	// Verify both Select menu overlay and Modal dialog clamp cleanly inside a 360px phone viewport.
+	foundClampedModal := false
+	for i := 0; i < f.NodeCount(); i++ {
+		n := f.NodeAt(i)
+		if n.BorderWidth == 1.5 && n.Radius == f.Theme().Radius && n.OutW > 200 && n.OutW <= 336 {
+			foundClampedModal = true
+		}
+		if n.OutW > 360 {
+			t.Fatalf("expected all nodes constrained within 360px viewport, node %d OutW=%v", i, n.OutW)
+		}
+	}
+	if !foundClampedModal {
+		t.Fatal("expected Modal dialog clamped <= 336px on a 360px viewport")
 	}
 }

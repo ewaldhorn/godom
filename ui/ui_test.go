@@ -449,6 +449,8 @@ func setupUIDOMAndGL(t *testing.T) (canvasHandle dom.Handle, mockGL js.Value) {
 	js.Global().Get("eval").Invoke(`
 		globalThis.__uiListeners = {};
 		globalThis.__winListeners = {};
+		globalThis.__inputListeners = {};
+		globalThis.__mockInput = null;
 		const ctx2d = {
 			font: "", fillStyle: "", textAlign: "", textBaseline: "",
 			save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
@@ -509,9 +511,44 @@ func setupUIDOMAndGL(t *testing.T) (canvasHandle dom.Handle, mockGL js.Value) {
 				if (tag === "canvas") {
 					return { tagName: "canvas", width: 0, height: 0, getContext(k) { return k === "2d" ? ctx2d : null; } };
 				}
+				if (tag === "input") {
+					const inp = {
+						tagName: "INPUT",
+						type: "",
+						value: "",
+						focused: false,
+						removed: false,
+						parentNode: null,
+						style: {},
+						focus() { this.focused = true; },
+						blur() { this.focused = false; },
+						remove() { this.removed = true; },
+						addEventListener(ev, fn) { (globalThis.__inputListeners[ev] = globalThis.__inputListeners[ev] || []).push(fn); },
+						removeEventListener(ev, fn) {
+							const arr = globalThis.__inputListeners[ev] || [];
+							const idx = arr.indexOf(fn);
+							if (idx >= 0) arr.splice(idx, 1);
+						}
+					};
+					globalThis.__mockInput = inp;
+					return inp;
+				}
 				return { style: {} };
 			},
-			body: {}, head: {}
+			body: {
+				children: [],
+				appendChild(el) {
+					el.parentNode = this;
+					this.children.push(el);
+					return el;
+				},
+				removeChild(el) {
+					const idx = this.children.indexOf(el);
+					if (idx >= 0) this.children.splice(idx, 1);
+					el.removed = true;
+				}
+			},
+			head: {}
 		};
 		const winObj = {
 			addEventListener(ev, fn) { (globalThis.__winListeners[ev] = globalThis.__winListeners[ev] || []).push(fn); },
@@ -765,5 +802,167 @@ func TestThemeComponentPaintOverlayAndPointerEvents(t *testing.T) {
 	}
 	if !fPre.DispatchKey("ovIn", "Z") || val != "Z" {
 		t.Fatalf("expected DispatchKey to reach overlay input, val=%q", val)
+	}
+}
+
+func TestViewportBreakpointAndFlexWrap(t *testing.T) {
+	f := NewFrame(32)
+	if f.Breakpoint() != BreakpointWide {
+		t.Fatalf("expected unset viewport (0) to default to BreakpointWide, got %d", f.Breakpoint())
+	}
+	f.SetViewport(360, 640)
+	if f.ViewportW() != 360 || f.ViewportH() != 640 || f.Breakpoint() != BreakpointCompact {
+		t.Fatalf("expected 360x640 BreakpointCompact, got %vx%v bp=%d", f.ViewportW(), f.ViewportH(), f.Breakpoint())
+	}
+	f.SetViewport(768, 1024)
+	if f.Breakpoint() != BreakpointMedium {
+		t.Fatalf("expected 768x1024 BreakpointMedium, got %d", f.Breakpoint())
+	}
+	f.SetViewport(1280, 720)
+	if f.Breakpoint() != BreakpointWide {
+		t.Fatalf("expected 1280x720 BreakpointWide, got %d", f.Breakpoint())
+	}
+
+	var items [4]View
+	var wrapRow, sibling View
+	f.Div().Size(200, 300).Gap(10).Children(
+		func() View {
+			wrapRow = f.Div().Row().FlexWrap().Gap(10).Children(
+				func() View { items[0] = f.Div().Size(80, 30); return items[0] }(),
+				func() View { items[1] = f.Div().Size(80, 30); return items[1] }(),
+				func() View { items[2] = f.Div().Size(80, 30); return items[2] }(),
+				func() View { items[3] = f.Div().Size(80, 30); return items[3] }(),
+			)
+			return wrapRow
+		}(),
+		func() View {
+			sibling = f.Div().Size(100, 20)
+			return sibling
+		}(),
+	)
+
+	f.Layout(200, 300, 1.0, nil)
+
+	n0, n1 := f.NodeAt(items[0].ID()), f.NodeAt(items[1].ID())
+	n2, n3 := f.NodeAt(items[2].ID()), f.NodeAt(items[3].ID())
+	if n0.OutX != 0 || n0.OutY != 0 || n1.OutX != 90 || n1.OutY != 0 {
+		t.Fatalf("expected line 1 at (0,0) and (90,0), got (%v,%v) (%v,%v)", n0.OutX, n0.OutY, n1.OutX, n1.OutY)
+	}
+	if n2.OutX != 0 || n2.OutY != 40 || n3.OutX != 90 || n3.OutY != 40 {
+		t.Fatalf("expected line 2 at (0,40) and (90,40), got (%v,%v) (%v,%v)", n2.OutX, n2.OutY, n3.OutX, n3.OutY)
+	}
+
+	rn := f.NodeAt(wrapRow.ID())
+	if rn.OutH != 70 || rn.contentH != 70 {
+		t.Fatalf("expected wrapped row OutH=70 contentH=70, got OutH=%v contentH=%v", rn.OutH, rn.contentH)
+	}
+	sn := f.NodeAt(sibling.ID())
+	if sn.OutY != 80 {
+		t.Fatalf("expected DirCol sibling placed below wrapped row at y=80, got %v", sn.OutY)
+	}
+}
+
+func TestPointerTouchDragPanScrollAndMobileKeyboard(t *testing.T) {
+	canvas, _ := setupUIDOMAndGL(t)
+	val := ""
+	sliderVal := float32(0.0)
+	scrollY := float32(0)
+	listClicks := 0
+	var seenVPW float32
+
+	app, err := NewApp(canvas, func(f *Frame) {
+		seenVPW = f.ViewportW()
+		f.Div().Fill().Pad(10).Gap(10).Children(
+			f.TextInput("mobIn", &val, "type", nil).H(40),
+			f.Slider(&sliderVal, 0, 100, [4]float32{0.2, 0.7, 1, 1}),
+			f.Div().H(120).BindScroll(&scrollY).Gap(8).Children(
+				f.Button("Item 1").H(80).OnClick(func() { listClicks++ }),
+				f.Div().H(160),
+			),
+		)
+	})
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+	defer app.Close()
+
+	if touchAction := js.Value(canvas).Get("style").Get("touchAction").String(); touchAction != "none" {
+		t.Fatalf("expected canvas style.touchAction='none', got %q", touchAction)
+	}
+	if !app.Step() || seenVPW != 400 {
+		t.Fatalf("expected Step to set ViewportW=400 before renderFn, got %v", seenVPW)
+	}
+
+	dispatchPtr := func(target, ev string, id int, pt string, x, y float32) {
+		js.Global().Get("eval").Invoke(`((tgt, ev, pid, pt, x, y) => {
+			const map = tgt === "canvas" ? globalThis.__uiListeners : globalThis.__winListeners;
+			for (const fn of (map[ev] || [])) {
+				fn({ pointerId: pid, pointerType: pt, button: 0, clientX: x, clientY: y, offsetX: x, offsetY: y, preventDefault() {} });
+			}
+		})`).Invoke(target, ev, id, pt, x, y)
+	}
+
+	// Touch drag on Slider updates value immediately and continuously.
+	dispatchPtr("canvas", "pointerdown", 11, "touch", 200, 72)
+	dispatchPtr("window", "pointermove", 11, "touch", 300, 72)
+	dispatchPtr("window", "pointerup", 11, "touch", 300, 72)
+	if sliderVal <= 65 {
+		t.Fatalf("expected touch drag on slider to advance past 65, got %v", sliderVal)
+	}
+
+	// Touch swipe inside BindScroll scrolls without triggering Item 1 OnClick.
+	dispatchPtr("canvas", "pointerdown", 12, "touch", 100, 140)
+	dispatchPtr("window", "pointermove", 12, "touch", 100, 90)
+	dispatchPtr("window", "pointerup", 12, "touch", 100, 90)
+	if scrollY <= 0 || listClicks != 0 {
+		t.Fatalf("expected touch pan to scroll (%v) and suppress click (%d)", scrollY, listClicks)
+	}
+
+	// Short touch tap inside BindScroll below deadzone fires OnClick cleanly.
+	dispatchPtr("canvas", "pointerdown", 13, "touch", 100, 120)
+	dispatchPtr("window", "pointerup", 13, "touch", 100, 120)
+	if listClicks != 1 {
+		t.Fatalf("expected short touch tap to fire OnClick once, got %d", listClicks)
+	}
+
+	// Tapping TextInput focuses hidden DOM input and forwards mobile input events cleanly.
+	dispatchPtr("canvas", "pointerdown", 14, "touch", 50, 25)
+	dispatchPtr("window", "pointerup", 14, "touch", 50, 25)
+	if app.FocusedKey() != "mobIn" {
+		t.Fatalf("expected tap on TextInput to focus 'mobIn', got %q", app.FocusedKey())
+	}
+	if !js.Global().Get("__mockInput").Get("focused").Bool() {
+		t.Fatal("expected hidden mobile <input> focused when TextInput receives focus")
+	}
+
+	js.Global().Get("eval").Invoke(`(() => {
+		const inp = globalThis.__mockInput;
+		inp.value = "hi";
+		for (const fn of (globalThis.__inputListeners.input || [])) {
+			fn({ target: inp, inputType: "insertText" });
+		}
+		// keydown from hidden input for printable key must be ignored (no duplicate 'a').
+		for (const fn of (globalThis.__winListeners.keydown || [])) {
+			fn({ target: inp, key: "a", ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {} });
+		}
+		// Backspace keydown followed by input deleteContentBackward deletes only once.
+		for (const fn of (globalThis.__winListeners.keydown || [])) {
+			fn({ target: inp, key: "Backspace", ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {} });
+		}
+		for (const fn of (globalThis.__inputListeners.input || [])) {
+			fn({ target: inp, inputType: "deleteContentBackward" });
+		}
+	})()`)
+
+	if val != "h" {
+		t.Fatalf("expected mobile bridge value 'h', got %q", val)
+	}
+	if v := js.Global().Get("__mockInput").Get("value").String(); v != "" {
+		t.Fatalf("expected hidden input cleared after processing, got %q", v)
+	}
+
+	app.Close()
+	if !js.Global().Get("__mockInput").Get("removed").Bool() {
+		t.Fatal("expected hidden mobile <input> removed on Close()")
 	}
 }

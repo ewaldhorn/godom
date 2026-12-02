@@ -235,8 +235,8 @@ func main() {
 | **`webgl/glmath`** | Standalone 32 bit vector (`Vec2`, `Vec3`, `Vec4`) and column major `Mat4` math (`Perspective`, `Ortho`, `Ortho2D`, `LookAt`, transforms) matching `UniformMatrix4fv`. |
 | **`webgl/quads`** | Instanced signed distance field quad renderer (`Renderer`, `QuadInstance`, `Box`) drawing rounded boxes, borders, drop shadows, textured quads, anti aliased capsule lines (`AddLine`), circles (`AddCircle`), and nested per instance clip stacks in one `DrawElementsInstanced` call. |
 | **`webgl/atlas`** | Canvas2D to WebGL2 glyph atlas (`Atlas`) using native browser font shaping (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `UploadIfDirty`) to keep `.wasm` binaries small. |
-| **`ui`** | Immediate mode fluent layout builder (`Frame`, `View`, `App`, `Component`) backed by a reusable node arena, retained Go state dirty tracking, `Theme` presets (`DarkTheme`, `LightTheme`), `OnPaint`, `Overlay`, local pointer callbacks, two pass Flexbox layout, multiline word wrapping, hit testing, keyboard focus navigation, and `Close()` teardown. |
-| **`ui/components`** | Reusable component library built on `ui` (`Button`, `Badge`, `Divider`, `Card`, `StatCard`, `ProgressBar`, `Checkbox`, `InputField`, `Tabs`, `Select`, `Modal`, `LineChart`, `BarChart`). See [`DEVELOPER.md`](DEVELOPER.md#9-uicomponents) for custom component authoring and best practices. |
+| **`ui`** | Immediate mode fluent layout builder (`Frame`, `View`, `App`, `Component`) backed by a reusable node arena, retained Go state dirty tracking, `Theme` presets (`DarkTheme`, `LightTheme`), `OnPaint`, `Overlay`, unified Pointer Events (mouse and touch drag, touch pan scrolling, mobile soft keyboard bridge), responsive `Breakpoint` and `FlexWrap` layout primitives, two pass Flexbox layout, multiline word wrapping, hit testing, keyboard focus navigation, and `Close()` teardown. |
+| **`ui/components`** | Reusable responsive component library built on `ui` (`Button`, `Badge`, `Divider`, `Card`, `StatCard`, `ProgressBar`, `Checkbox`, `InputField`, `Tabs`, `Select`, `Modal`, `LineChart`, `BarChart`). See [`DEVELOPER.md`](DEVELOPER.md#9-uicomponents) for custom component authoring and best practices. |
 | **`colour`** | RGBA struct with presets (`White`, `Black`, `Empty`). `IsEmpty()`, `ConvertToGrayscale()`. Seedable PRNG: `RandomColour()`, `Seed()`. Construct custom colours as `colour.Colour{R: 255, G: 0, B: 0, A: 255}`. |
 | **`sound`** | Audio pre-rendering: `FillClick` generates a triangle-wave click buffer suitable for low-latency browser playback via the Web Audio API. |
 
@@ -343,7 +343,7 @@ npx http-server dist -p 9005
 
 ### `webgl_components`: Component library, overlays, charts, and custom `OnPaint` widgets
 
-Demonstrates `ui/components` (`Tabs`, `Button` variants, `Badge`, `Card`, `StatCard`, `ProgressBar`, `Checkbox`, `InputField`, `Select` dropdown overlay, `Modal` overlay, interactive `LineChart` and `BarChart`), live Dark/Light `Theme` switching, and a custom `RingMeter` component built with `ui.Component`, `OnPaint`, and `ModeLine` strokes.
+Demonstrates `ui/components` (`Tabs`, `Button` variants, `Badge`, `Card`, `StatCard`, `ProgressBar`, `Checkbox`, `InputField`, `Select` dropdown overlay, `Modal` overlay, interactive `LineChart` and `BarChart`), live Dark/Light `Theme` switching, responsive phone/tablet stacking (`Breakpoint` and `FlexWrap`), touch pan scrolling, and a custom `RingMeter` component built with `ui.Component`, `OnPaint`, and `ModeLine` strokes.
 
 **Build and run:**
 ```bash

@@ -20,6 +20,8 @@ func clampDim(val, minV, maxV float32) float32 {
 func (f *Frame) Layout(rootW, rootH float32, dpr float64, measurer TextMeasurer) {
 	w := max(rootW, 0)
 	h := max(rootH, 0)
+	f.viewportW = w
+	f.viewportH = h
 	f.lines = f.lines[:0]
 	f.flexMain = f.flexMain[:0]
 	f.flexLocked = f.flexLocked[:0]
@@ -255,7 +257,7 @@ func (f *Frame) childGrow(n *Node, isRow bool) float32 {
 
 func (f *Frame) subtreeHasWrap(id int) bool {
 	n := &f.nodes[id]
-	if n.Wrap && n.Text != "" {
+	if (n.Wrap && n.Text != "") || (n.Dir == DirRow && n.FlexWrap) {
 		return true
 	}
 	for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
@@ -268,10 +270,7 @@ func (f *Frame) subtreeHasWrap(id int) bool {
 
 func (f *Frame) resolveWrappedHeight(id int, availW float32) float32 {
 	n := &f.nodes[id]
-	if f.measurer == nil {
-		return n.intrinsicH
-	}
-	if n.Wrap && n.Text != "" {
+	if n.Wrap && n.Text != "" && f.measurer != nil {
 		innerWrapW := max(availW-n.PadLeft-n.PadRight, 1)
 		ww, wh := f.wrapNodeText(id, innerWrapW)
 		if n.StyleW <= 0 && n.FirstChild == -1 {
@@ -310,6 +309,42 @@ func (f *Frame) resolveWrappedHeight(id int, availW float32) float32 {
 		if childCount > 1 && n.Gap > 0 {
 			childrenH += float32(childCount-1) * n.Gap
 		}
+	} else if n.FlexWrap {
+		var lineW, lineH, totalH float32
+		lineItems := 0
+		numLines := 0
+		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			cw := clampDim(cn.intrinsicW, cn.MinW, cn.MaxW)
+			if cn.StyleW <= 0 && innerW > 0 && cw > innerW && f.subtreeHasWrap(cid) {
+				cw = clampDim(innerW, cn.MinW, cn.MaxW)
+			}
+			ch := f.resolveWrappedHeight(cid, cw)
+			if lineItems > 0 && lineW+n.Gap+cw > innerW {
+				if numLines > 0 {
+					totalH += n.Gap
+				}
+				totalH += lineH
+				numLines++
+				lineW = cw
+				lineH = ch
+				lineItems = 1
+			} else {
+				if lineItems > 0 {
+					lineW += n.Gap
+				}
+				lineW += cw
+				lineH = max(lineH, ch)
+				lineItems++
+			}
+		}
+		if lineItems > 0 {
+			if numLines > 0 {
+				totalH += n.Gap
+			}
+			totalH += lineH
+		}
+		childrenH = totalH
 	} else {
 		var fixedRowW, totalGrow float32
 		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
@@ -383,9 +418,13 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 		availMain = innerW
 		availCross = innerH
 	}
+	if isRow && n.FlexWrap {
+		f.placeWrappedRow(id, innerX, innerY, innerW, innerH)
+		return
+	}
 
 	// Pre resolve wrapped child heights across nested containers before allocating flex space.
-	if !isRow && f.measurer != nil {
+	if !isRow {
 		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
 			cn := &f.nodes[cid]
 			if cn.StyleH > 0 {
@@ -606,19 +645,135 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 	} else {
 		n.contentH = max(mainCursor-startCursor-extraGap, 0)
 	}
+	f.clampScroll(id, innerH, scrollY)
+}
 
-	if n.scrollTarget != nil {
-		maxScroll := max(n.contentH-innerH, 0)
-		clamped := min(max(*n.scrollTarget, 0), maxScroll)
-		*n.scrollTarget = clamped
-		n.ScrollY = clamped
-		if n.Clip && clamped != scrollY {
-			delta := scrollY - clamped
-			for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
-				f.offsetSubtreeY(cid, delta)
-			}
+func (f *Frame) clampScroll(id int, innerH, prevScrollY float32) {
+	n := &f.nodes[id]
+	if n.scrollTarget == nil {
+		return
+	}
+	maxScroll := max(n.contentH-innerH, 0)
+	clamped := min(max(*n.scrollTarget, 0), maxScroll)
+	*n.scrollTarget = clamped
+	n.ScrollY = clamped
+	if n.Clip && clamped != prevScrollY {
+		delta := prevScrollY - clamped
+		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+			f.offsetSubtreeY(cid, delta)
 		}
 	}
+}
+
+func (f *Frame) wrappedRowChildSize(cid int, innerW float32) (cw, ch float32) {
+	cn := &f.nodes[cid]
+	cw = clampDim(cn.intrinsicW, cn.MinW, cn.MaxW)
+	if cn.StyleW <= 0 && innerW > 0 && cw > innerW && f.subtreeHasWrap(cid) {
+		cw = clampDim(innerW, cn.MinW, cn.MaxW)
+		f.resolveWrappedHeight(cid, cw)
+		cn = &f.nodes[cid]
+	}
+	ch = cn.intrinsicH
+	if cn.StyleH > 0 {
+		ch = cn.StyleH
+	}
+	ch = clampDim(ch, cn.MinH, cn.MaxH)
+	return cw, ch
+}
+
+func (f *Frame) placeWrappedRow(id int, innerX, innerY, innerW, innerH float32) {
+	n := &f.nodes[id]
+	scrollY := float32(0)
+	if n.Clip {
+		scrollY = n.ScrollY
+	}
+
+	var lineY float32
+	for lineStart := n.FirstChild; lineStart != -1; {
+		lineEnd := -1
+		var lineRawW, lineFixedW, lineGrow, lineH float32
+		lineItems := 0
+
+		for cid := lineStart; cid != -1; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			cw, ch := f.wrappedRowChildSize(cid, innerW)
+			if lineItems > 0 && lineRawW+n.Gap+cw > innerW {
+				lineEnd = cid
+				break
+			}
+			if lineItems > 0 {
+				lineRawW += n.Gap
+			}
+			lineRawW += cw
+			g := f.childGrow(cn, true)
+			if g > 0 {
+				lineGrow += g
+			} else {
+				lineFixedW += cw
+			}
+			lineH = max(lineH, ch)
+			lineItems++
+			lineEnd = cn.NextSibling
+		}
+
+		fixedTotal := lineFixedW + float32(max(lineItems-1, 0))*n.Gap
+		rem := max(innerW-fixedTotal, 0)
+		var usedGrow float32
+		if lineGrow > 0 && rem > 0 {
+			for cid := lineStart; cid != lineEnd; cid = f.nodes[cid].NextSibling {
+				cn := &f.nodes[cid]
+				if g := f.childGrow(cn, true); g > 0 {
+					usedGrow += clampDim(rem*(g/lineGrow), cn.MinW, cn.MaxW)
+				}
+			}
+		}
+		remAfterGrow := max(rem-usedGrow, 0)
+
+		var cursor float32
+		itemGap := n.Gap
+		if remAfterGrow > 0 {
+			switch n.Justify {
+			case JustifyCenter:
+				cursor = remAfterGrow * 0.5
+			case JustifyEnd:
+				cursor = remAfterGrow
+			case JustifySpaceBetween:
+				if lineItems > 1 {
+					itemGap = n.Gap + remAfterGrow/float32(lineItems-1)
+				}
+			}
+		}
+
+		for cid := lineStart; cid != lineEnd; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			cw, ch := f.wrappedRowChildSize(cid, innerW)
+			if g := f.childGrow(cn, true); g > 0 {
+				raw := float32(0)
+				if lineGrow > 0 && rem > 0 {
+					raw = rem * (g / lineGrow)
+				}
+				cw = clampDim(raw, cn.MinW, cn.MaxW)
+			}
+			if cn.StyleH <= 0 && (cn.FillH || n.Align == AlignStretch) {
+				ch = clampDim(lineH, cn.MinH, cn.MaxH)
+			}
+			var crossOff float32
+			switch n.Align {
+			case AlignCenter:
+				crossOff = (lineH - ch) * 0.5
+			case AlignEnd:
+				crossOff = lineH - ch
+			}
+			f.place(cid, innerX+cursor, innerY+lineY+crossOff-scrollY, cw, ch)
+			cursor += cw + itemGap
+		}
+
+		lineY += lineH + n.Gap
+		lineStart = lineEnd
+	}
+
+	n.contentH = max(lineY-n.Gap, 0)
+	f.clampScroll(id, innerH, scrollY)
 }
 
 // HitTest returns the topmost visible node index containing logical CSS coordinate (x, y), or -1.
@@ -889,4 +1044,40 @@ func (f *Frame) DispatchWheel(x, y, deltaY float32) bool {
 		}
 	}
 	return false
+}
+
+// HasScrollTargetAt reports whether any ancestor of the hit node at (x, y) handles wheel or pan scroll.
+func (f *Frame) HasScrollTargetAt(x, y float32) bool {
+	for cur := f.HitTest(x, y); cur != -1; cur = f.nodes[cur].Parent {
+		if f.nodes[cur].WheelIdx >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTextInputKey reports whether key identifies an active single line text input node in the frame.
+func (f *Frame) IsTextInputKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	found := false
+	visit := func(_ int, n *Node) bool {
+		if n.FocusKey == key && n.ShowCaret && n.KeyIdx >= 0 {
+			found = true
+			return true
+		}
+		return false
+	}
+	if f.root >= 0 && f.root < len(f.nodes) {
+		if f.walkTreePreorder(f.root, visit) {
+			return found
+		}
+	}
+	for _, oid := range f.overlays {
+		if f.walkTreePreorder(oid, visit) {
+			return found
+		}
+	}
+	return found
 }

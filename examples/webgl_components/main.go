@@ -153,31 +153,44 @@ func main() {
 	app, err = ui.NewApp(canvas, func(f *ui.Frame) {
 		th := f.Theme()
 		meter.Value = loadFactor
+		compact := f.Breakpoint() == ui.BreakpointCompact
+		narrow := f.ViewportW() > 0 && f.ViewportW() < 760
 
 		themeBtnLabel := "Light Theme"
 		if !darkMode {
 			themeBtnLabel = "Dark Theme"
 		}
 
-		header := f.Div().Row().AlignCenter().PadXY(18, 12).Gap(12).
+		headerPadX, headerPadY := float32(18), float32(12)
+		rootPad := float32(18)
+		if compact {
+			headerPadX, headerPadY = 12, 10
+			rootPad = 10
+		}
+
+		header := f.Div().Row().FlexWrap().AlignCenter().PadXY(headerPadX, headerPadY).Gap(10).
 			Bg(th.Surface).Border(1, th.Border).Radius(th.Radius).Shadow(0, 4, 12, th.Shadow).
 			Children(
 				f.Text("Godom UI Components").Font("700 18px sans-serif").Color(th.Text),
 				components.Badge(f, "WebGL2", th.Accent),
-				f.Spacer(),
-				components.Tabs(f, []string{"Overview", "Controls"}, &activeTab),
-				components.Button(f, themeBtnLabel, components.VariantSecondary, func() {
-					darkMode = !darkMode
-					if darkMode {
-						app.SetTheme(ui.DarkTheme())
-					} else {
-						app.SetTheme(ui.LightTheme())
-					}
-				}),
-				components.Button(f, "Inspect", components.VariantPrimary, func() {
-					modal.Open = true
-				}),
 			)
+		if !narrow {
+			header.Child(f.Spacer())
+		}
+		header.Children(
+			components.Tabs(f, []string{"Overview", "Controls"}, &activeTab),
+			components.Button(f, themeBtnLabel, components.VariantSecondary, func() {
+				darkMode = !darkMode
+				if darkMode {
+					app.SetTheme(ui.DarkTheme())
+				} else {
+					app.SetTheme(ui.LightTheme())
+				}
+			}),
+			components.Button(f, "Inspect", components.VariantPrimary, func() {
+				modal.Open = true
+			}),
+		)
 
 		statusBar := f.Div().Row().AlignCenter().PadXY(14, 7).Gap(10).
 			Bg(th.Surface).Border(1, th.Border).Radius(max(th.Radius-2, 4)).
@@ -188,34 +201,67 @@ func main() {
 
 		var body ui.View
 		if activeTab == 0 {
-			statsRow := f.Div().Row().Gap(12).Children(
+			statsRow := f.Div().Gap(12)
+			if !compact {
+				statsRow.Row()
+			}
+			statsRow.Children(
 				components.StatCard(f, "Batched Quads", strconv.Itoa(app.LastQuadCount()), "Single draw call", th.Accent),
 				components.StatCard(f, "GL Commands", strconv.Itoa(app.LastOpCount()), "Flushed once per frame", th.Success),
 				components.StatCard(f, "Cached Glyphs", strconv.Itoa(app.AtlasCount()), "Canvas2D atlas entries", th.Warning),
 			)
 
-			chartsRow := f.Div().Row().Gap(14).Children(
-				f.Div().Grow(1).Child(f.Mount(lineChart)),
-				f.Div().Grow(1).Child(f.Mount(barChart)),
-			)
+			chartsRow := f.Div().Gap(14)
+			if !narrow {
+				chartsRow.Row().Children(
+					f.Div().Grow(1).Child(f.Mount(lineChart)),
+					f.Div().Grow(1).Child(f.Mount(barChart)),
+				)
+			} else {
+				chartsRow.Children(
+					f.Div().FillW().Child(f.Mount(lineChart)),
+					f.Div().FillW().Child(f.Mount(barChart)),
+				)
+			}
 
-			meterCard := components.Card(f, "Custom Component + Progress",
-				f.Div().Row().AlignCenter().Gap(18).Children(
-					f.Mount(meter),
-					f.Div().Grow(1).Gap(10).Children(
-						f.Text("GPU Utilization ("+strconv.Itoa(int(loadFactor*100+0.5))+"%)").Font(th.FontBold).Color(th.Text),
-						components.ProgressBar(f, loadFactor, th.Accent),
-						f.Slider(&loadFactor, 0.05, 1.0, th.Accent),
-						f.Text("RingMeter above is defined in main.go using ui.Component and OnPaint line strokes.").Font(th.FontSmall).Color(th.TextMuted).Wrap(),
-					),
-				),
+			meterDetails := f.Div().Gap(10).Children(
+				f.Text("GPU Utilization ("+strconv.Itoa(int(loadFactor*100+0.5))+"%)").Font(th.FontBold).Color(th.Text),
+				components.ProgressBar(f, loadFactor, th.Accent),
+				f.Slider(&loadFactor, 0.05, 1.0, th.Accent),
+				f.Text("RingMeter above is defined in main.go using ui.Component and OnPaint line strokes.").Font(th.FontSmall).Color(th.TextMuted).Wrap(),
 			)
+			meterLayout := f.Div().AlignCenter().Gap(18)
+			if !compact {
+				meterLayout.Row()
+				meterDetails.Grow(1)
+			} else {
+				meterDetails.FillW()
+			}
+			meterLayout.Children(f.Mount(meter), meterDetails)
+			meterCard := components.Card(f, "Custom Component + Progress", meterLayout)
 
 			body = f.Div().Grow(1).Gap(14).BindScroll(&scrollY).PadTRBL(0, 12, 0, 0).
 				Children(statsRow, chartsRow, meterCard)
 		} else {
+			formRow := f.Div().Gap(16)
+			if !compact {
+				formRow.Row().AlignEnd().Children(
+					f.Div().Grow(1).Child(components.InputField(f, "filter", "Filter Endpoint", &filterText, "Type endpoint prefix...", func(s string) {
+						statusMsg = "Submitted filter: " + s
+					})),
+					f.Mount(regionSelect),
+				)
+			} else {
+				formRow.Children(
+					components.InputField(f, "filter", "Filter Endpoint", &filterText, "Type endpoint prefix...", func(s string) {
+						statusMsg = "Submitted filter: " + s
+					}),
+					f.Mount(regionSelect),
+				)
+			}
+
 			controlsCard := components.Card(f, "Buttons & Form Controls",
-				f.Div().Row().Gap(8).Children(
+				f.Div().Row().FlexWrap().Gap(8).Children(
 					components.Button(f, "Primary Action", components.VariantPrimary, func() {
 						statusMsg = "Clicked Primary button"
 					}),
@@ -233,12 +279,7 @@ func main() {
 					}),
 				),
 				components.Divider(f),
-				f.Div().Row().AlignEnd().Gap(16).Children(
-					f.Div().Grow(1).Child(components.InputField(f, "filter", "Filter Endpoint", &filterText, "Type endpoint prefix...", func(s string) {
-						statusMsg = "Submitted filter: " + s
-					})),
-					f.Mount(regionSelect),
-				),
+				formRow,
 				components.Checkbox(f, "Enable automated alert thresholds", &autoAlerts, func(v bool) {
 					if v {
 						statusMsg = "Alerts enabled"
@@ -253,7 +294,8 @@ func main() {
 				f.Text("Use f.Theme() for colors and typography, OnPaint for custom shapes and ModeLine graphs, OnPointerMove/OnClickAt for local input, and f.Overlay for dropdowns or dialogs.").Font(th.FontSmall).Color(th.TextMuted).Wrap(),
 			)
 
-			body = f.Div().Grow(1).Gap(14).Children(controlsCard, customGuide)
+			body = f.Div().Grow(1).Gap(14).BindScroll(&scrollY).PadTRBL(0, 12, 0, 0).
+				Children(controlsCard, customGuide)
 		}
 
 		modal.Render(f,
@@ -267,7 +309,7 @@ func main() {
 			),
 		)
 
-		f.Div().Fill().Pad(18).Gap(12).Children(header, statusBar, body)
+		f.Div().Fill().Pad(rootPad).Gap(12).Children(header, statusBar, body)
 	})
 	if err != nil {
 		dom.Log("ui.NewApp failed:", err.Error())

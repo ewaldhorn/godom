@@ -49,6 +49,9 @@ func Button(f *ui.Frame, label string, variant ButtonVariant, onClick func()) ui
 		HoverBg(hoverBg).
 		Border(borderW, border).
 		Radius(max(th.Radius-2, 4))
+	if f.Breakpoint() == ui.BreakpointCompact {
+		v.MinH(40)
+	}
 	if onClick != nil {
 		v.OnClick(onClick)
 	}

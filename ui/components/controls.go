@@ -29,6 +29,9 @@ func Checkbox(f *ui.Frame, label string, checked *bool, onChange ...func(bool)) 
 			box,
 			f.Text(label).Font(th.FontBody).Color(th.Text),
 		)
+	if f.Breakpoint() == ui.BreakpointCompact {
+		row.MinH(40)
+	}
 
 	return row.OnClick(func() {
 		if checked == nil {
@@ -55,6 +58,9 @@ func InputField(f *ui.Frame, key, label string, value *string, placeholder strin
 		FocusBorder(th.FocusBorder).
 		Caret(th.Text).
 		Radius(max(th.Radius-2, 4))
+	if f.Breakpoint() == ui.BreakpointCompact {
+		input.MinH(40)
+	}
 
 	if label == "" {
 		return input
@@ -73,12 +79,16 @@ func Tabs(f *ui.Frame, labels []string, activeIdx *int, onChange ...func(int)) u
 		cur = *activeIdx
 	}
 
-	bar := f.Div().Row().AlignCenter().Pad(4).Gap(4).
+	compact := f.Breakpoint() == ui.BreakpointCompact
+	bar := f.Div().Row().FlexWrap().AlignCenter().Pad(4).Gap(4).
 		Bg(th.SurfaceAlt).Border(1, th.Border).Radius(th.Radius)
 
 	for i, lbl := range labels {
 		idx := i
 		btn := f.Button(lbl).PadXY(14, 7).Radius(max(th.Radius-3, 4)).Font(th.FontBold)
+		if compact {
+			btn.MinH(38)
+		}
 		if idx == cur {
 			btn.Bg(th.Accent).HoverBg(th.AccentHover).Color(th.OnAccent)
 		} else {
@@ -131,9 +141,15 @@ func (s *Select) Render(f *ui.Frame) ui.View {
 		borderCol = th.FocusBorder
 	}
 
+	compact := f.Breakpoint() == ui.BreakpointCompact
+	triggerMinH := float32(36)
+	if compact {
+		triggerMinH = 42
+	}
+
 	var trigger ui.View
 	trigger = f.Div().Row().AlignCenter().Justify(ui.JustifySpaceBetween).
-		PadXY(12, 8).Gap(10).MinH(36).
+		PadXY(12, 8).Gap(10).MinH(triggerMinH).
 		Bg(th.SurfaceAlt).HoverBg(th.SurfaceHover).
 		Border(1.5, borderCol).Radius(max(th.Radius-2, 4)).
 		FocusKey(s.Key).
@@ -181,7 +197,11 @@ func (s *Select) Render(f *ui.Frame) ui.View {
 		})
 
 	if s.Width > 0 {
-		trigger.W(s.Width)
+		w := s.Width
+		if vw := f.ViewportW(); vw > 0 {
+			w = min(w, max(vw-32, 140))
+		}
+		trigger.W(w)
 	}
 
 	if s.Open && len(s.Options) > 0 {
@@ -194,12 +214,16 @@ func (s *Select) Render(f *ui.Frame) ui.View {
 		if menuW <= 0 {
 			menuW = max(s.Width, 180)
 		}
+		if vw := f.ViewportW(); vw > 0 {
+			menuW = min(menuW, max(vw-16, 140))
+		}
 		menuX := s.anchorX
-		menuY := s.anchorY + max(s.anchorH, 36) + 4
+		menuY := s.anchorY + max(s.anchorH, triggerMinH) + 4
 
 		menu := f.Div().Pos(menuX, menuY).ClampToViewport().W(menuW).Pad(4).Gap(2).
 			Bg(th.Surface).Border(1.5, th.FocusBorder).Radius(th.Radius).
-			Shadow(0, 8, 18, th.Shadow)
+			Shadow(0, 8, 18, th.Shadow).
+			OnClick(func() {})
 
 		for i, opt := range s.Options {
 			idx := i
@@ -219,6 +243,9 @@ func (s *Select) Render(f *ui.Frame) ui.View {
 						s.OnChange(idx)
 					}
 				})
+			if compact {
+				item.MinH(40)
+			}
 			menu.Child(item)
 		}
 		f.Overlay(menu)
@@ -252,6 +279,13 @@ func (m *Modal) Render(f *ui.Frame, body ...ui.View) ui.View {
 	if dialogW <= 0 {
 		dialogW = 420
 	}
+	if vw := f.ViewportW(); vw > 0 {
+		dialogW = min(dialogW, max(vw-24, 200))
+	}
+	pad := float32(18)
+	if f.Breakpoint() == ui.BreakpointCompact {
+		pad = 14
+	}
 
 	closeModal := func() {
 		m.Open = false
@@ -260,12 +294,12 @@ func (m *Modal) Render(f *ui.Frame, body ...ui.View) ui.View {
 		}
 	}
 
-	dialog := f.Div().W(dialogW).Pad(18).Gap(12).
+	dialog := f.Div().W(dialogW).Pad(pad).Gap(12).
 		Bg(th.Surface).Border(1.5, th.Border).Radius(th.Radius).
 		Shadow(0, 12, 28, th.Shadow).
 		OnClick(func() {}).
 		Children(
-			f.Div().Row().AlignCenter().Justify(ui.JustifySpaceBetween).Children(
+			f.Div().Row().FlexWrap().AlignCenter().Justify(ui.JustifySpaceBetween).Gap(8).Children(
 				f.Text(m.Title).Font(th.FontHeading).Color(th.Text),
 				Button(f, "Close", VariantGhost, closeModal),
 			),
