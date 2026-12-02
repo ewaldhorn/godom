@@ -3,6 +3,7 @@ package webgl
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync/atomic"
 	"syscall/js"
 
@@ -58,15 +59,54 @@ func resolveTextureOptions(opts *TextureOptions) TextureOptions {
 	return cfg
 }
 
+func jsIntProp(v js.Value, key string) int {
+	p := v.Get(key)
+	if p.Type() != js.TypeNumber {
+		return 0
+	}
+	f := p.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return int(f)
+}
+
+func saveAndRestoreTextureState(gl js.Value) func() {
+	if gl.Get("getParameter").Type() != js.TypeFunction {
+		return func() {}
+	}
+	prevTex := gl.Call("getParameter", TEXTURE_BINDING_2D)
+	prevFlip := gl.Call("getParameter", UNPACK_FLIP_Y_WEBGL)
+	return func() {
+		if prevTex.IsUndefined() {
+			gl.Call("bindTexture", TEXTURE_2D, js.Null())
+		} else {
+			gl.Call("bindTexture", TEXTURE_2D, prevTex)
+		}
+		if prevFlip.Type() == js.TypeBoolean || prevFlip.Type() == js.TypeNumber {
+			gl.Call("pixelStorei", UNPACK_FLIP_Y_WEBGL, prevFlip)
+		}
+	}
+}
+
 // LoadImageTexture allocates a TextureID, immediately initializes it with a 1x1
 // white RGBA placeholder so draw calls succeed right away, and asynchronously
 // loads src via the browser Image constructor. Once loaded, the image pixels are
 // uploaded via RegisterSource and TexImage2DSource, parameters and optional mipmaps
 // are applied, and onReady is invoked on completion or failure.
 func (c *Context) LoadImageTexture(src string, opts *TextureOptions, onReady func(tex TextureID, width, height int, err error)) TextureID {
+	if c == nil || !c.gl.IsValid() {
+		if onReady != nil {
+			onReady(0, 0, 0, errors.New("webgl: invalid WebGL2 context"))
+		}
+		return 0
+	}
+
 	cfg := resolveTextureOptions(opts)
 	texID := c.AllocTexture()
+	glVal := js.Value(c.gl)
 
+	restoreInit := saveAndRestoreTextureState(glVal)
 	initCmd := NewCommandBuffer(256)
 	initCmd.CreateTexture(texID)
 	initCmd.BindTexture(TEXTURE_2D, texID)
@@ -76,6 +116,7 @@ func (c *Context) LoadImageTexture(src string, opts *TextureOptions, onReady fun
 	initCmd.TexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, int32(LINEAR))
 	initCmd.TexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, int32(cfg.MagFilter))
 	initCmd.Flush(c)
+	restoreInit()
 
 	if src == "" {
 		if onReady != nil {
@@ -114,18 +155,28 @@ func (c *Context) LoadImageTexture(src string, opts *TextureOptions, onReady fun
 		}
 		cleanup()
 
-		w := img.Get("naturalWidth").Int()
-		if w == 0 {
-			w = img.Get("width").Int()
+		if hasFn := js.Global().Get("godomWebGLHasTexture"); hasFn.Type() == js.TypeFunction {
+			if !hasFn.Invoke(glVal, uint32(texID)).Bool() {
+				if onReady != nil {
+					onReady(texID, 0, 0, errors.New("webgl: texture deleted before image loaded"))
+				}
+				return nil
+			}
 		}
-		h := img.Get("naturalHeight").Int()
+
+		w := jsIntProp(img, "naturalWidth")
+		if w == 0 {
+			w = jsIntProp(img, "width")
+		}
+		h := jsIntProp(img, "naturalHeight")
 		if h == 0 {
-			h = img.Get("height").Int()
+			h = jsIntProp(img, "height")
 		}
 
 		srcID := c.RegisterSource(dom.Handle(img))
 		defer c.UnregisterSource(srcID)
 
+		restoreUpload := saveAndRestoreTextureState(glVal)
 		uploadCmd := NewCommandBuffer(512)
 		uploadCmd.BindTexture(TEXTURE_2D, texID)
 		if cfg.FlipY {
@@ -145,6 +196,7 @@ func (c *Context) LoadImageTexture(src string, opts *TextureOptions, onReady fun
 			uploadCmd.PixelStorei(UNPACK_FLIP_Y_WEBGL, 0)
 		}
 		uploadCmd.Flush(c)
+		restoreUpload()
 
 		if onReady != nil {
 			onReady(texID, w, h, nil)

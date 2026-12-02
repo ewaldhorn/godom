@@ -162,3 +162,53 @@ func TestTransposeAndMat3(t *testing.T) {
 	}
 	assertVec4Near(t, Identity().MulVec4(Vec4{3, 4, 5, 1}), Vec4{3, 4, 5, 1})
 }
+
+func TestHardenedVectorsMatricesAndEdgeCases(t *testing.T) {
+	// Vec3 Add/Sub/Scale and zero Normalize.
+	v3 := Vec3{1, 2, 3}
+	assertVec3Near(t, v3.Add(Vec3{4, 5, 6}), Vec3{5, 7, 9})
+	assertVec3Near(t, v3.Sub(Vec3{1, 1, 1}), Vec3{0, 1, 2})
+	assertVec3Near(t, v3.Scale(2), Vec3{2, 4, 6})
+	assertVec3Near(t, (Vec3{}).Normalize(), Vec3{})
+
+	// Large Vec3.Len must not overflow intermediate float32 squares.
+	huge := Vec3{X: 1e20, Y: 0, Z: 0}
+	if got := huge.Len(); math.IsInf(float64(got), 0) || !approx(got/1e20, 1.0) {
+		t.Fatalf("expected finite ~1e20 Vec3.Len, got %v", got)
+	}
+
+	// Non trivial RotateAxis around normalized (1, 1, 1) cycles axes: +X -> +Y -> +Z -> +X.
+	rot120 := RotateAxis(Vec3{1, 1, 1}, DegToRad(120))
+	assertVec3Near(t, rot120.MulPoint(Vec3{1, 0, 0}), Vec3{0, 1, 0})
+	assertVec3Near(t, rot120.MulPoint(Vec3{0, 1, 0}), Vec3{0, 0, 1})
+	assertVec3Near(t, rot120.MulPoint(Vec3{0, 0, 1}), Vec3{1, 0, 0})
+	assertMat4Near(t, RotateAxis(Vec3{}, 1.0), Identity())
+
+	// Non trivial LookAt rotated camera from +X looking at origin (+Z is to camera left: X=-1).
+	viewX := LookAt(Vec3{5, 0, 0}, Vec3{0, 0, 0}, Vec3{0, 1, 0})
+	assertVec3Near(t, viewX.MulPoint(Vec3{5, 0, 0}), Vec3{0, 0, 0})
+	assertVec3Near(t, viewX.MulPoint(Vec3{0, 0, 0}), Vec3{0, 0, -5})
+	assertVec3Near(t, viewX.MulPoint(Vec3{0, 0, 1}), Vec3{-1, 0, -5})
+
+	// Degenerate LookAt (eye == center) and Perspective guards.
+	assertMat4Near(t, LookAt(Vec3{1, 2, 3}, Vec3{1, 2, 3}, Vec3{0, 1, 0}), Translate(-1, -2, -3))
+	assertMat4Near(t, Perspective(DegToRad(180), 1.5, 0.1, 10), Identity())
+	assertMat4Near(t, Perspective(DegToRad(60), -1.0, 0.1, 10), Identity())
+	assertMat4Near(t, Perspective(DegToRad(60), 1.0, 0, 10), Identity())
+
+	// Dense Mat4 multiplication consistency with sequential MulPoint.
+	a := Translate(1, 2, 3).Mul(RotateZ(DegToRad(45))).Mul(Scale(2, 3, 1))
+	b := RotateX(DegToRad(30)).Mul(Translate(-2, 4, 1))
+	pt := Vec3{3, -1, 2}
+	assertVec3Near(t, a.Mul(b).MulPoint(pt), a.MulPoint(b.MulPoint(pt)))
+
+	// MulPoint with w=0 outputs without dividing by zero.
+	assertVec3Near(t, Identity().MulPoint(Vec3{2, 3, 4}), Vec3{2, 3, 4})
+	zeroW := Mat4{
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 0,
+	}
+	assertVec3Near(t, zeroW.MulPoint(Vec3{2, 3, 4}), Vec3{2, 3, 4})
+}

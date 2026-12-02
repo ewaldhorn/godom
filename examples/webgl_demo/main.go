@@ -170,7 +170,7 @@ func main() {
 
 	cmd.CacheUniformLocation(uRes, prog, "uResolution")
 	cmd.Enable(webgl.BLEND)
-	cmd.BlendFunc(webgl.SRC_ALPHA, webgl.ONE_MINUS_SRC_ALPHA)
+	cmd.BlendFuncSeparate(webgl.SRC_ALPHA, webgl.ONE_MINUS_SRC_ALPHA, webgl.ONE, webgl.ONE_MINUS_SRC_ALPHA)
 	cmd.Flush(gl)
 
 	hud := dom.GetElementByID("hud")

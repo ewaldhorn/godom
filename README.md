@@ -1,8 +1,8 @@
 # Godom — A Go WebAssembly DOM Utility Library
 
-`godom` is a dependency-free wrapper around the browser DOM and Canvas 2D APIs, written in pure Go. It targets standard WebAssembly (`GOOS=js GOARCH=wasm`) via Go 1.27's `syscall/js` layer.
+`godom` is a dependency-free wrapper around the browser DOM, Canvas 2D, and WebGL2 APIs (plus an immediate mode GPU UI toolkit), written in pure Go. It targets standard WebAssembly (`GOOS=js GOARCH=wasm`) via Go 1.27's `syscall/js` layer.
 
-Use it to build interactive browser apps entirely in Go — declarative element building, pixel-level canvas drawing, event handling, and audio pre-rendering, with no JavaScript frameworks required.  This is one of the tools I use for [commercial work](https://nofuss.co.za/webassembly-performance-consulting/) when I use Web Assembly to address bottlenecks in web applications. For example, the [retirement drawdown calculator](https://nofuss.co.za/tools/drawdown/) I have on my site is built using GoDom!
+Use it to build interactive browser apps entirely in Go: declarative element building, pixel level canvas drawing, batched Canvas2D and WebGL2 command arenas, event handling, audio pre-rendering, and hybrid GPU UI controls, with no JavaScript frameworks required.  This is one of the tools I use for [commercial work](https://nofuss.co.za/webassembly-performance-consulting/) when I use Web Assembly to address bottlenecks in web applications. For example, the [retirement drawdown calculator](https://nofuss.co.za/tools/drawdown/) I have on my site is built using GoDom!
 
 Out of interest, I also used it to build [Terran Raiders](https://nofuss.co.za/games/terran_raiders/), a tactical squad-based realtime strategy game that runs entirely in your browser. Then game is built using vanilla Go with the GoDom package providing DOM and Canvas access. If you like old-school tactical games, Terran Raiders might just be a bit of fun for you.
 
@@ -235,7 +235,7 @@ func main() {
 | **`webgl/glmath`** | Zero dependency 32 bit vector (`Vec2`, `Vec3`, `Vec4`) and column major `Mat4` math (`Perspective`, `Ortho`, `Ortho2D`, `LookAt`, transforms) matching `UniformMatrix4fv`. |
 | **`webgl/quads`** | Instanced signed distance field quad renderer (`Renderer`, `QuadInstance`, `Box`) drawing rounded boxes, borders, drop shadows, textured quads, and nested per instance clip stacks in one `DrawElementsInstanced` call. |
 | **`webgl/atlas`** | Canvas2D to WebGL2 glyph atlas (`Atlas`) using native browser font shaping (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `UploadIfDirty`) to keep `.wasm` binaries small. |
-| **`ui`** | Zero allocation immediate mode fluent layout builder (`Frame`, `View`, `App`) with retained Go state dirty tracking, two pass box and Flexbox layout, hit testing, and idle frame skipping. |
+| **`ui`** | Zero allocation immediate mode fluent layout builder (`Frame`, `View`, `App`) with retained Go state dirty tracking, two pass box and Flexbox layout, multiline word wrapping, hit testing, `TextInput`, `Toggle`, `Slider`, `BindScroll`, scrollbars, keyboard focus navigation, and `Close()` teardown. |
 | **`colour`** | RGBA struct with presets (`White`, `Black`, `Empty`). `IsEmpty()`, `ConvertToGrayscale()`. Seedable PRNG: `RandomColour()`, `Seed()`. Construct custom colours as `colour.Colour{R: 255, G: 0, B: 0, A: 255}`. |
 | **`sound`** | Audio pre-rendering: `FillClick` generates a triangle-wave click buffer suitable for low-latency browser playback via the Web Audio API. |
 
@@ -320,7 +320,7 @@ npx http-server dist -p 9003
 
 ### `webgl_ui`: Hybrid retained state and immediate mode GPU UI
 
-Demonstrates `ui.App` with retained Go state, dirty tracking (skipping idle frames completely), fluent zero allocation layouts (`Div`, `Button`, `Text`, `Spacer`), hover and click routing, theme switching, and wheel scrolling.
+Demonstrates `ui.App` with retained Go state, dirty tracking (skipping idle frames completely), fluent zero allocation layouts (`Div`, `Button`, `Text`, `Spacer`, `TextInput`, `Toggle`, `Slider`, `BindScroll`), multiline word wrapping, hover and click routing, keyboard focus navigation, theme switching, and scrollbar wheel scrolling.
 
 **Build and run:**
 ```bash
@@ -352,7 +352,7 @@ I also have some basic tutorials I'm working on in the [`conversions/`](conversi
 
 ## Benchmarking
 
-The `benchmarks/` directory contains the code used to validate key performance decisions in this library: for example, the exponential copy strategy behind `ClearScreen()` is ~22× faster than a naive pixel loop at 1920×1080, and batching 100 WebGL2 operations via `webgl.CommandBuffer` is ~7× faster than issuing individual `syscall/js` calls.
+The `benchmarks/` directory contains the code used to validate key performance decisions in this library: for example, the exponential copy strategy behind `ClearScreen()` is ~22× faster than a naive pixel loop at 1920×1080, batching 100 WebGL2 operations via `webgl.CommandBuffer` is ~10.6× faster (0 allocs/op) than issuing individual `syscall/js` calls, and batching 256 quad instance uploads (24 KiB) with uniform/draw setup is ~3.6× faster.
 
 See [`benchmarks/README.md`](benchmarks/README.md) for the results and what they mean for your usage.
 

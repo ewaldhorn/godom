@@ -52,16 +52,18 @@ Every `syscall/js` call crosses the WASM to JS boundary, boxes Go arguments, and
 
 ### Benchmark results
 
-Issuing 100 WebGL2 operations per frame (`useProgram`, `uniform4f`, and `drawElementsInstanced` against a noop mock `WebGL2RenderingContext` under Node.js / WebAssembly):
+Measured against a noop mock `WebGL2RenderingContext` under Node.js / WebAssembly (`./run_benchmarks.sh`):
 
 | Approach | Time/op | Allocs/op | Relative speed |
 |---|---|---|---|
-| Direct `syscall/js` calls (`BenchmarkWebGLDirectCalls`) | ~39.3 µs | 0 | baseline |
-| Batched `webgl.CommandBuffer` (`BenchmarkWebGLBatchedCmd`) | ~5.5 µs | 1 | **~7× faster** |
+| Direct `syscall/js` calls, 100 ops (`BenchmarkWebGLDirectCalls`) | ~37.6 µs | 0 | baseline |
+| Batched `webgl.CommandBuffer`, 100 ops (`BenchmarkWebGLBatchedCmd`) | ~3.6 µs | 0 | **~10.6× faster** |
+| Direct `bufferSubData` 24 KiB + 12 uniforms + draw (`BenchmarkWebGLDirectBufferSubData`) | ~6.3 µs | 0 | baseline |
+| Batched `CommandBuffer` 24 KiB + 12 uniforms + draw (`BenchmarkWebGLBatchedBufferSubData`) | ~1.8 µs | 0 | **~3.6× faster** |
 
 ### Practical takeaway
 
-Even against a noop mock context, batching cuts boundary overhead by roughly 7×. In real browsers where WebGL2 performs driver validation and dynamic UI scenes issue many uniform and buffer updates, pairing `webgl.CommandBuffer` with instanced rendering (`webgl/quads`) keeps full frame submissions fast and predictable.
+Even against a noop mock context, batching cuts boundary overhead by ~3.6× to ~10.6× with zero heap allocations per frame. In real browsers where WebGL2 performs driver validation and dynamic UI scenes issue many uniform and buffer updates, pairing `webgl.CommandBuffer` with instanced rendering (`webgl/quads`) keeps full frame submissions fast and predictable.
 
 ---
 

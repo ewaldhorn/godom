@@ -90,6 +90,7 @@ type CommandBuffer struct {
 	opCount    int
 	overflowed bool
 	jsBuf      js.Value
+	flushFn    js.Value
 }
 
 // NewCommandBuffer allocates a reusable CommandBuffer. If capacity is omitted or nonpositive,
@@ -127,14 +128,28 @@ func (b *CommandBuffer) Overflowed() bool { return b.overflowed }
 // Flush copies the recorded command stream into a persistent JS Uint8Array and replays it onto
 // ctx in a single WASM to JS call. No op if empty, overflowed, or ctx is invalid.
 func (b *CommandBuffer) Flush(ctx *Context) {
-	if len(b.data) == 0 || b.overflowed || ctx == nil || !ctx.gl.IsValid() {
+	if b.overflowed {
+		if ctx != nil && ctx.debug {
+			if con := js.Global().Get("console"); con.Truthy() {
+				con.Call("warn", "webgl.CommandBuffer.Flush: buffer overflowed; dropping frame")
+			}
+		}
+		return
+	}
+	if len(b.data) == 0 || ctx == nil || !ctx.gl.IsValid() {
 		return
 	}
 	if b.jsBuf.IsUndefined() {
 		b.jsBuf = js.Global().Get("Uint8Array").New(b.capacity)
 	}
+	if !b.flushFn.Truthy() {
+		b.flushFn = js.Global().Get("godomWebGLFlush")
+	}
+	if !b.flushFn.Truthy() {
+		return
+	}
 	js.CopyBytesToJS(b.jsBuf, b.data)
-	js.Global().Get("godomWebGLFlush").Invoke(js.Value(ctx.gl), b.jsBuf, len(b.data), ctx.debug)
+	b.flushFn.Invoke(js.Value(ctx.gl), b.jsBuf, len(b.data), ctx.debug)
 }
 
 // Low level little endian encoders.
@@ -194,7 +209,7 @@ func (b *CommandBuffer) putStr(s string) {
 		b.overflowed = true
 		return
 	}
-	b.data = append(b.data, uint8(n), uint8(n>>8))
+	b.putU16(uint16(n))
 	b.data = append(b.data, s[:n]...)
 }
 
@@ -378,6 +393,22 @@ func (b *CommandBuffer) BufferSubDataBytes(target, dstByteOffset uint32, data []
 }
 
 func (b *CommandBuffer) BufferSubDataFloats(target, dstByteOffset uint32, data []float32) {
+	var raw []byte
+	if len(data) > 0 {
+		raw = unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(data))), len(data)*4)
+	}
+	b.BufferSubDataBytes(target, dstByteOffset, raw)
+}
+
+func (b *CommandBuffer) BufferSubDataU16(target, dstByteOffset uint32, data []uint16) {
+	var raw []byte
+	if len(data) > 0 {
+		raw = unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(data))), len(data)*2)
+	}
+	b.BufferSubDataBytes(target, dstByteOffset, raw)
+}
+
+func (b *CommandBuffer) BufferSubDataU32(target, dstByteOffset uint32, data []uint32) {
 	var raw []byte
 	if len(data) > 0 {
 		raw = unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(data))), len(data)*4)

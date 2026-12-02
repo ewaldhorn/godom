@@ -224,6 +224,7 @@ func main() {
 	fpsStart := startTime
 	frameCount := 0
 	lastFPS := 0.0
+	hudInitialized := false
 
 	lightDir := glmath.Vec3{X: 0.55, Y: 0.85, Z: 0.65}.Normalize()
 	target := glmath.Vec3{X: 0, Y: 0, Z: 0}
@@ -238,10 +239,14 @@ func main() {
 		now := nowMillis()
 		t := float32((now - startTime) * 0.001)
 		frameCount++
-		if now-fpsStart >= 500 {
-			lastFPS = float64(frameCount) * 1000.0 / (now - fpsStart)
-			fpsStart = now
-			frameCount = 0
+		if !hudInitialized || now-fpsStart >= 500 {
+			if hudInitialized {
+				lastFPS = float64(frameCount) * 1000.0 / (now - fpsStart)
+				fpsStart = now
+				frameCount = 0
+			} else {
+				hudInitialized = true
+			}
 			if hud.IsValid() {
 				hud.SetInnerText(fmt.Sprintf(
 					"WebGL2 3D Instanced Cubes: %d cubes | %.1f FPS | %s",

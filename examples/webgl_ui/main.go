@@ -5,6 +5,7 @@ import (
 
 	"github.com/ewaldhorn/godom/colour"
 	"github.com/ewaldhorn/godom/dom"
+	"github.com/ewaldhorn/godom/html"
 	"github.com/ewaldhorn/godom/ui"
 	"github.com/ewaldhorn/godom/webgl/quads"
 )
@@ -183,6 +184,9 @@ func main() {
 	})
 	if err != nil {
 		dom.Log("ui.NewApp failed:", err.Error())
+		html.P().Text("WebGL2 UI initialization failed: "+err.Error()).
+			Attr("style", "color:#f87171;padding:24px;font:16px sans-serif").
+			AppendTo(parent)
 		select {}
 	}
 

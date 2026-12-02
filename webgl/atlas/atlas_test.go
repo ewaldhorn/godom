@@ -20,9 +20,21 @@ func init() {
 					clearCalls: 0,
 					save() {},
 					restore() {},
+					beginPath() {},
+					rect() {},
+					clip() {},
 					setTransform() {},
 					clearRect() { this.clearCalls++; },
 					measureText(txt) {
+						if (txt === "ZERO_DESCENT") {
+							return {
+								width: 40,
+								actualBoundingBoxAscent: 12,
+								actualBoundingBoxDescent: 0,
+								actualBoundingBoxLeft: 1,
+								actualBoundingBoxRight: 39
+							};
+						}
 						return {
 							width: txt.length * 10,
 							actualBoundingBoxAscent: 12,
@@ -51,7 +63,9 @@ func newMockGL() js.Value {
 		let nextObj = 1;
 		return {
 			calls: [],
+			activeTexture() {},
 			createTexture() { return { id: nextObj++ }; },
+			deleteTexture(o) { this.calls.push(["deleteTexture", o ? o.id : 0]); },
 			bindTexture(t, o) { this.calls.push(["bindTexture", o ? o.id : 0]); },
 			texParameteri() {},
 			texImage2D() { this.calls.push(["texImage2D"]); },
@@ -208,5 +222,71 @@ func TestAtlasGlyphCacheAndBaseline(t *testing.T) {
 	g1, ok1 := a.EnsureGlyph("14px sans-serif", '1', 2.0)
 	if !okF || !ok1 || gF.LineHeight != g1.LineHeight {
 		t.Fatalf("expected uniform LineHeight across glyphs, got %v vs %v", gF.LineHeight, g1.LineHeight)
+	}
+}
+
+func TestHardenedAtlasPackerSubDPROversizeAndDestroy(t *testing.T) {
+	mockGL := newMockGL()
+	ctx := webgl.NewContext(dom.Handle(mockGL))
+	cmd := webgl.NewCommandBuffer(8192)
+
+	a := New(ctx, cmd, 64, 64)
+	cmd.Flush(ctx)
+
+	// Sub 1.0 DPR should scale PixelW cleanly instead of clamping up to 1.0.
+	eSub, ok := a.EnsureText("14px sans-serif", "AB", 0.5)
+	if !ok || eSub.PixelW != 14 { // ceil(20*0.5) + 4 = 14
+		t.Fatalf("expected PixelW=14 at DPR 0.5, got ok=%v PixelW=%v", ok, eSub.PixelW)
+	}
+
+	// Zero descent must remain 0 rather than falling back to hardcoded 4.0.
+	eZero, ok := a.EnsureText("14px sans-serif", "ZERO_DESCENT", 0.5)
+	if !ok || eZero.Descent != 0 {
+		t.Fatalf("expected Descent=0 preserved, got ok=%v Descent=%v", ok, eZero.Descent)
+	}
+
+	// An oversized string (> 64px wide) must fail without marking the atlas full.
+	if _, ok := a.EnsureText("14px sans-serif", "THIS_STRING_EXCEEDS_ATLAS_WIDTH", 1.0); ok || a.Full() {
+		t.Fatalf("expected oversized string to return ok=false without setting Full=true (full=%v)", a.Full())
+	}
+
+	// Failed allocRect must not corrupt remaining space on the current shelf.
+	if _, _, ok, _ := a.allocRect(20, 20); !ok {
+		t.Fatal("expected medium rect on fresh shelf to succeed")
+	}
+	if _, _, ok, oversized := a.allocRect(50, 50); ok || oversized {
+		t.Fatalf("expected shelf wrapping 50x50 rect to fail without oversized flag, got ok=%v oversized=%v", ok, oversized)
+	}
+	if _, _, ok, _ := a.allocRect(8, 8); !ok {
+		t.Fatal("expected small rect to still fit on previous shelf after failed vertical alloc")
+	}
+
+	// Overflowed UploadIfDirty must preserve Dirty=true.
+	tiny := webgl.NewCommandBuffer(4)
+	a.UploadIfDirty(tiny)
+	if !tiny.Overflowed() || !a.Dirty() {
+		t.Fatalf("expected Dirty=true preserved on overflowed upload (overflow=%v dirty=%v)", tiny.Overflowed(), a.Dirty())
+	}
+
+	// Clear must keep cached fontMetrics intact.
+	a.getFontMetrics("16px sans-serif", 1.0)
+	a.Clear()
+	if len(a.fontMetrics) != 1 {
+		t.Fatalf("expected fontMetrics preserved across Clear, got len=%d", len(a.fontMetrics))
+	}
+
+	// Destroy releases texture.
+	cmd.Reset()
+	a.Destroy(ctx, cmd)
+	cmd.Flush(ctx)
+	calls := mockGL.Get("calls")
+	sawDel := false
+	for i := range calls.Length() {
+		if calls.Index(i).Index(0).String() == "deleteTexture" {
+			sawDel = true
+		}
+	}
+	if !sawDel {
+		t.Fatal("expected deleteTexture on Atlas.Destroy")
 	}
 }

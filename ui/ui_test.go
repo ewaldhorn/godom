@@ -1,6 +1,14 @@
 package ui
 
-import "testing"
+import (
+	"syscall/js"
+	"testing"
+
+	"github.com/ewaldhorn/godom/dom"
+	"github.com/ewaldhorn/godom/webgl"
+	"github.com/ewaldhorn/godom/webgl/atlas"
+	"github.com/ewaldhorn/godom/webgl/quads"
+)
 
 type mockMeasurer struct{}
 
@@ -312,5 +320,321 @@ func TestBindScrollClamping(t *testing.T) {
 	f.DispatchWheel(50, 50, -1000)
 	if scrollY != 0 {
 		t.Fatalf("expected scrollY clamped to 0, got %v", scrollY)
+	}
+}
+
+func TestHardenedWrapFlexScrollAndFocus(t *testing.T) {
+	// 1. Nested card wrapped text, DirRow wrapped text, AlignStart wrapped text, and \r\n + blank lines.
+	f := NewFrame(64)
+	var card, rowWrap, alignColTxt, siblingCard View
+	f.Div().Size(160, 400).Children(
+		func() View {
+			card = f.Div().Pad(8).Children(
+				func() View {
+					alignColTxt = f.Text("One two three four five six").Wrap()
+					return alignColTxt
+				}(),
+			)
+			return card
+		}(),
+		func() View {
+			rowWrap = f.Div().Row().Gap(8).Children(
+				f.Div().Size(32, 16),
+				f.Text("Alpha beta gamma delta").Wrap().Grow(1),
+			)
+			return rowWrap
+		}(),
+		func() View {
+			siblingCard = f.Div().H(20)
+			return siblingCard
+		}(),
+	)
+	f.Layout(160, 400, 1.0, mockMeasurer{})
+	if cn := f.NodeAt(card.ID()); cn.OutH <= 32 {
+		t.Fatalf("expected nested card height > 32 with wrapped text, got %v", cn.OutH)
+	}
+	if rn := f.NodeAt(rowWrap.ID()); rn.OutH <= 16 {
+		t.Fatalf("expected row height > 16 with growing wrapped text, got %v", rn.OutH)
+	}
+	if an := f.NodeAt(alignColTxt.ID()); an.OutW > 144 {
+		t.Fatalf("expected wrapped text width <= 144 inside card, got %v", an.OutW)
+	}
+	if sn := f.NodeAt(siblingCard.ID()); sn.OutY < f.NodeAt(rowWrap.ID()).OutY+f.NodeAt(rowWrap.ID()).OutH {
+		t.Fatalf("expected siblingCard placed cleanly below rowWrap")
+	}
+
+	// Verify \r\n and whitespace only line preservation.
+	fCRLF := NewFrame(8)
+	crlfText := fCRLF.Text("ab\r\n   \ncd").Wrap()
+	fCRLF.Div().Size(100, 100).Child(crlfText)
+	fCRLF.Layout(100, 100, 1.0, mockMeasurer{})
+	if fCRLF.NodeAt(crlfText.ID()).LineCount != 3 {
+		t.Fatalf("expected 3 lines for 'ab\\r\\n   \\ncd', got %d", fCRLF.NodeAt(crlfText.ID()).LineCount)
+	}
+
+	// 2. Flex grow clamping redistribution and JustifyEnd contentH excluding leading offset.
+	fFlex := NewFrame(16)
+	var g1, g2, jCol View
+	fFlex.Div().Size(200, 200).Children(
+		fFlex.Div().Row().H(30).Children(
+			func() View { g1 = fFlex.Div().Grow(1).MaxW(50); return g1 }(),
+			func() View { g2 = fFlex.Div().Grow(1); return g2 }(),
+		),
+		func() View {
+			jCol = fFlex.Div().Size(100, 100).Justify(JustifyEnd).Child(fFlex.Div().H(25))
+			return jCol
+		}(),
+	)
+	fFlex.Layout(200, 200, 1.0, mockMeasurer{})
+	if fFlex.NodeAt(g1.ID()).OutW != 50 || fFlex.NodeAt(g2.ID()).OutW != 150 {
+		t.Fatalf("expected capped g1=50 and redistributed g2=150, got (%v, %v)", fFlex.NodeAt(g1.ID()).OutW, fFlex.NodeAt(g2.ID()).OutW)
+	}
+	if fFlex.NodeAt(jCol.ID()).contentH != 25 {
+		t.Fatalf("expected JustifyEnd contentH=25, got %v", fFlex.NodeAt(jCol.ID()).contentH)
+	}
+
+	// 3. Scroll shrink immediate update and nested BindScroll bubbling.
+	outerScroll := float32(0)
+	innerScroll := float32(100)
+	fScroll := NewFrame(16)
+	var firstChild, innerBox View
+	fScroll.Div().Size(200, 100).BindScroll(&outerScroll).Children(
+		func() View {
+			innerBox = fScroll.Div().Size(200, 120).BindScroll(&innerScroll).Children(
+				func() View { firstChild = fScroll.Div().H(40); return firstChild }(),
+			)
+			return innerBox
+		}(),
+		fScroll.Div().H(120),
+	)
+	fScroll.Layout(200, 100, 1.0, mockMeasurer{})
+	// Content height in innerBox is 40 < 120 -> innerScroll must immediately clamp to 0 and shift firstChild to OutY=0.
+	if innerScroll != 0 || fScroll.NodeAt(innerBox.ID()).ScrollY != 0 || fScroll.NodeAt(firstChild.ID()).OutY != 0 {
+		t.Fatalf("expected immediate scroll clamp to 0 and child OutY=0, got scroll=%v childY=%v", innerScroll, fScroll.NodeAt(firstChild.ID()).OutY)
+	}
+	// Wheel at top of innerBox cannot scroll inner up -> bubbles to outerScroll (maxScroll=140).
+	if !fScroll.DispatchWheel(50, 20, 50) || outerScroll == 0 {
+		t.Fatalf("expected wheel at inner boundary to bubble to outerScroll, got outerScroll=%v", outerScroll)
+	}
+
+	// 4. Tree order CycleFocus and View.Child duplicate/cycle guards.
+	fTree := NewFrame(16)
+	firstField := fTree.TextInput("first", nil, "", nil)
+	secondField := fTree.TextInput("second", nil, "", nil)
+	// Attach secondField BEFORE firstField even though firstField was allocated earlier.
+	orphan := fTree.TextInput("orphan", nil, "", nil)
+	_ = orphan
+	root := fTree.Div().Children(secondField, firstField)
+	// Duplicate attach and self cycle must safely no op without corrupting sibling links.
+	root.Child(secondField)
+	secondField.Child(root)
+	fTree.SetRoot(root)
+	if next := fTree.CycleFocus(false); next != "second" {
+		t.Fatalf("expected tree order first focus 'second', got %q", next)
+	}
+	fTree.SetFocusedKey("second")
+	if next := fTree.CycleFocus(false); next != "first" {
+		t.Fatalf("expected tree order second focus 'first', got %q (skipped orphan)", next)
+	}
+}
+
+func setupUIDOMAndGL(t *testing.T) (canvasHandle dom.Handle, mockGL js.Value) {
+	t.Helper()
+	prevDoc := js.Global().Get("document")
+	prevWin := js.Global().Get("window")
+	prevRAF := js.Global().Get("requestAnimationFrame")
+	prevCAF := js.Global().Get("cancelAnimationFrame")
+	prevDPR := js.Global().Get("devicePixelRatio")
+
+	js.Global().Get("eval").Invoke(`
+		globalThis.__uiListeners = {};
+		globalThis.__winListeners = {};
+		const ctx2d = {
+			font: "", fillStyle: "", textAlign: "", textBaseline: "",
+			save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
+			setTransform() {}, clearRect() {}, fillText() {},
+			measureText(txt) {
+				return { width: txt.length * 8, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 };
+			}
+		};
+		const glObj = (() => {
+			let next = 1;
+			return {
+				calls: [],
+				createBuffer() { return { id: next++ }; },
+				deleteBuffer() {},
+				createVertexArray() { return { id: next++ }; },
+				deleteVertexArray() {},
+				createTexture() { return { id: next++ }; },
+				deleteTexture() {},
+				createShader() { return { id: next++ }; },
+				shaderSource() {},
+				compileShader() {},
+				getShaderParameter() { return true; },
+				getShaderInfoLog() { return ""; },
+				deleteShader() {},
+				detachShader() {},
+				createProgram() { return { id: next++ }; },
+				attachShader() {},
+				linkProgram() {},
+				getProgramParameter() { return true; },
+				getProgramInfoLog() { return ""; },
+				deleteProgram() {},
+				getUniformLocation(p, n) { return { name: n }; },
+				viewport() {}, clearColor() {}, clear() {}, enable() {}, disable() {},
+				blendFunc() {}, blendFuncSeparate() {}, bindBuffer() {}, bufferData() {},
+				bufferSubData() {}, bindVertexArray() {}, enableVertexAttribArray() {},
+				vertexAttribPointer() {}, vertexAttribDivisor() {}, useProgram() {},
+				uniform2f() {}, uniform1i() {}, activeTexture() {}, bindTexture() {},
+				texParameteri() {}, texImage2D() {}, texSubImage2D() {},
+				drawElementsInstanced(m, c, t, o, ic) { this.calls.push(ic); },
+				getError() { return 0; }
+			};
+		})();
+		globalThis.__mockGL = glObj;
+		globalThis.__mockCanvas = {
+			width: 400, height: 300, clientWidth: 400, clientHeight: 300,
+			style: { cursor: "default" },
+			getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; },
+			getContext(kind) { return kind === "webgl2" ? glObj : ctx2d; },
+			addEventListener(ev, fn) { (globalThis.__uiListeners[ev] = globalThis.__uiListeners[ev] || []).push(fn); },
+			removeEventListener(ev, fn) {
+				const arr = globalThis.__uiListeners[ev] || [];
+				const idx = arr.indexOf(fn);
+				if (idx >= 0) arr.splice(idx, 1);
+			}
+		};
+		globalThis.document = {
+			createElement(tag) {
+				if (tag === "canvas") {
+					return { tagName: "canvas", width: 0, height: 0, getContext(k) { return k === "2d" ? ctx2d : null; } };
+				}
+				return { style: {} };
+			},
+			body: {}, head: {}
+		};
+		const winObj = {
+			addEventListener(ev, fn) { (globalThis.__winListeners[ev] = globalThis.__winListeners[ev] || []).push(fn); },
+			removeEventListener(ev, fn) {
+				const arr = globalThis.__winListeners[ev] || [];
+				const idx = arr.indexOf(fn);
+				if (idx >= 0) arr.splice(idx, 1);
+			},
+			document: globalThis.document,
+			requestAnimationFrame() { return 1; },
+			cancelAnimationFrame() {},
+			devicePixelRatio: 1.0
+		};
+		globalThis.addEventListener = winObj.addEventListener;
+		globalThis.removeEventListener = winObj.removeEventListener;
+		globalThis.requestAnimationFrame = winObj.requestAnimationFrame;
+		globalThis.cancelAnimationFrame = winObj.cancelAnimationFrame;
+		globalThis.devicePixelRatio = 1.0;
+	`)
+
+	t.Cleanup(func() {
+		js.Global().Set("document", prevDoc)
+		js.Global().Set("window", prevWin)
+		js.Global().Set("requestAnimationFrame", prevRAF)
+		js.Global().Set("cancelAnimationFrame", prevCAF)
+		js.Global().Set("devicePixelRatio", prevDPR)
+	})
+
+	dom.Init()
+	return dom.Handle(js.Global().Get("__mockCanvas")), js.Global().Get("__mockGL")
+}
+
+func TestFrameRenderClipCaretScrollbarAndSubDPR(t *testing.T) {
+	_, glVal := setupUIDOMAndGL(t)
+	gl := webgl.NewContext(dom.Handle(glVal))
+	cmd := webgl.NewCommandBuffer()
+	renderer, err := quads.NewRenderer(gl, cmd, 64)
+	if err != nil {
+		t.Fatalf("NewRenderer failed: %v", err)
+	}
+	textAtlas := atlas.New(gl, cmd, 256, 256)
+	cmd.Flush(gl)
+
+	f := NewFrame(32)
+	scrollY := float32(50)
+	f.SetFocusedKey("emptyIn")
+	f.Div().Size(300, 120).Children(
+		f.TextInput("emptyIn", nil, "", nil).W(140),
+		f.Div().Size(140, 16).BindScroll(&scrollY).Child(f.Div().H(80)),
+	)
+
+	// Render at sub 1.0 DPR (0.5).
+	f.Layout(300, 120, 0.5, atlasMeasurer{textAtlas})
+	renderer.Begin(150, 60)
+	f.Render(renderer, textAtlas, 0.5)
+	if renderer.Count() < 4 {
+		t.Fatalf("expected input box + caret + scrollbar track/thumb quads rendered, got %d", renderer.Count())
+	}
+
+	textAtlas.Destroy(gl, cmd)
+	renderer.Destroy(cmd)
+	cmd.Flush(gl)
+}
+
+func TestAppLifecycleInputAndClose(t *testing.T) {
+	canvas, _ := setupUIDOMAndGL(t)
+	val := ""
+	submitted := ""
+
+	app, err := NewApp(canvas, func(f *Frame) {
+		f.Div().Fill().Children(
+			f.TextInput("k1", &val, "type", func(s string) { submitted = s }).H(36),
+			f.TextInput("k2", &val, "second", nil).H(36),
+		)
+	})
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+
+	if !app.Step() || app.RenderedFrames() != 1 {
+		t.Fatal("expected initial Step to render frame 1")
+	}
+	if app.Step() || app.RenderedFrames() != 1 {
+		t.Fatal("expected clean Step to skip frame completely")
+	}
+
+	// Pressing Tab when unfocused focuses k1 immediately.
+	tabEvt := map[string]any{"key": "Tab", "shiftKey": false, "ctrlKey": false, "metaKey": false, "preventDefault": js.FuncOf(func(js.Value, []js.Value) any { return nil })}
+	_ = tabEvt
+	js.Global().Get("eval").Invoke(`((k) => {
+		for (const fn of (globalThis.__winListeners.keydown || [])) {
+			fn({ key: k, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} });
+		}
+	})`).Invoke("Tab")
+	if app.FocusedKey() != "k1" || app.frame.FocusedKey() != "k1" {
+		t.Fatalf("expected Tab from unfocused to focus k1 synchronously, got %q / %q", app.FocusedKey(), app.frame.FocusedKey())
+	}
+
+	// Option/Alt character entry (altKey=true) must still insert '@'.
+	js.Global().Get("eval").Invoke(`(() => {
+		for (const fn of (globalThis.__winListeners.keydown || [])) {
+			fn({ key: "@", shiftKey: false, ctrlKey: false, metaKey: false, altKey: true, preventDefault() {} });
+		}
+	})()`)
+	if val != "@" {
+		t.Fatalf("expected altKey '@' character accepted, got %q", val)
+	}
+
+	// Submitting Enter runs callback.
+	js.Global().Get("eval").Invoke(`(() => {
+		for (const fn of (globalThis.__winListeners.keydown || [])) {
+			fn({ key: "Enter", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} });
+		}
+	})()`)
+	if submitted != "@" {
+		t.Fatalf("expected Enter submit '@', got %q", submitted)
+	}
+
+	app.Close()
+	if app.Step() {
+		t.Fatal("expected closed App.Step to return false")
+	}
+	if len(app.stopFns) != 0 {
+		t.Fatal("expected listeners cleared on Close")
 	}
 }

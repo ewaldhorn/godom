@@ -15,12 +15,13 @@ func newMockGL() js.Value {
 		let nextObj = 1;
 		return {
 			calls: [],
-			createBuffer() { return { id: nextObj++ }; },
-			deleteBuffer() {},
-			createVertexArray() { return { id: nextObj++ }; },
-			deleteVertexArray() {},
-			createTexture() { return { id: nextObj++ }; },
-			deleteTexture() {},
+			allCalls: [],
+			createBuffer() { const o = { id: nextObj++ }; this.allCalls.push(["createBuffer", o.id]); return o; },
+			deleteBuffer(o) { this.allCalls.push(["deleteBuffer", o ? o.id : 0]); },
+			createVertexArray() { const o = { id: nextObj++ }; this.allCalls.push(["createVertexArray", o.id]); return o; },
+			deleteVertexArray(o) { this.allCalls.push(["deleteVertexArray", o ? o.id : 0]); },
+			createTexture() { const o = { id: nextObj++ }; this.allCalls.push(["createTexture", o.id]); return o; },
+			deleteTexture(o) { this.allCalls.push(["deleteTexture", o ? o.id : 0]); },
 			createShader() { return { id: nextObj++ }; },
 			shaderSource() {},
 			compileShader() {},
@@ -32,12 +33,18 @@ func newMockGL() js.Value {
 			linkProgram() {},
 			getProgramParameter() { return true; },
 			getProgramInfoLog() { return ""; },
-			deleteProgram() {},
+			deleteProgram(p) { this.allCalls.push(["deleteProgram", p ? p.id : 0]); },
 			getUniformLocation(p, n) { return { name: n }; },
-			enable() {},
+			enable(c) { this.allCalls.push(["enable", c]); },
+			disable(c) { this.allCalls.push(["disable", c]); },
 			blendFunc() {},
+			blendFuncSeparate(a, b, c, d) { this.allCalls.push(["blendFuncSeparate", a, b, c, d]); },
 			bindBuffer() {},
-			bufferData() {},
+			bufferData(t, dataOrLen, usage) {
+				if (typeof dataOrLen === "number") {
+					this.allCalls.push(["bufferDataLen", t, dataOrLen, usage]);
+				}
+			},
 			bufferSubData(t, off, data, srcOff, len) { this.calls.push(["bufferSubData", off, len]); },
 			bindVertexArray() {},
 			enableVertexAttribArray() {},
@@ -149,5 +156,84 @@ func TestRendererSetupAndFlush(t *testing.T) {
 	r.Begin(800, 600)
 	if r.Count() != 0 {
 		t.Fatalf("expected Begin to reset count to 0, got %d", r.Count())
+	}
+}
+
+func TestHardenedQuadsResizeOverflowClipAndDestroy(t *testing.T) {
+	mockGL := newMockGL()
+	ctx := webgl.NewContext(dom.Handle(mockGL))
+	cmd := webgl.NewCommandBuffer(65536)
+
+	r, err := NewRenderer(ctx, cmd, 2)
+	if err != nil {
+		t.Fatalf("NewRenderer failed: %v", err)
+	}
+	cmd.Flush(ctx)
+
+	// Overflow test: queuing more data than tinyCmd capacity must NOT advance gpuCap.
+	r.Begin(800, 600)
+	for i := range 6 {
+		r.AddBox(Box{X: float32(i * 10), Y: 0, W: 8, H: 8, Bg: [4]float32{1, 1, 1, 1}})
+	}
+	tinyCmd := webgl.NewCommandBuffer(128)
+	r.Flush(tinyCmd, 0)
+	if !tinyCmd.Overflowed() {
+		t.Fatal("expected tinyCmd overflow")
+	}
+	if r.gpuCap != 2 {
+		t.Fatalf("expected gpuCap to stay 2 when cmd overflowed, got %d", r.gpuCap)
+	}
+
+	// Now flush with full command buffer -> should reallocate GPU buffer to 8 (8*96 = 768).
+	cmd.Reset()
+	r.Flush(cmd, 0)
+	if r.gpuCap != 8 {
+		t.Fatalf("expected gpuCap grown to 8, got %d", r.gpuCap)
+	}
+	cmd.Flush(ctx)
+
+	allCalls := mockGL.Get("allCalls")
+	var sawResize768, sawBlendSep bool
+	for i := range allCalls.Length() {
+		c := allCalls.Index(i)
+		switch c.Index(0).String() {
+		case "bufferDataLen":
+			if c.Index(2).Int() == 8*96 {
+				sawResize768 = true
+			}
+		case "blendFuncSeparate":
+			if uint32(c.Index(1).Int()) == webgl.SRC_ALPHA && uint32(c.Index(3).Int()) == webgl.ONE {
+				sawBlendSep = true
+			}
+		}
+	}
+	if !sawResize768 || !sawBlendSep {
+		t.Fatalf("expected resize768=%v and blendFuncSeparate=%v", sawResize768, sawBlendSep)
+	}
+
+	// Test AddInstance auto clip, explicit clip, and PopClip underflow.
+	r.PopClip() // safe underflow no op
+	r.Begin(400, 300)
+	r.PushClip(10, 10, 50, 50)
+	r.AddInstance(QuadInstance{X: 15, Y: 15, W: 20, H: 20})
+	r.AddInstance(QuadInstance{X: 15, Y: 15, W: 0, H: 20}) // skipped
+	if r.Count() != 1 || r.instances[0].ClipW != 50 {
+		t.Fatalf("unexpected AddInstance state: count=%d instances=%+v", r.Count(), r.instances)
+	}
+	r.PopClip()
+
+	// Test Destroy deletes all 6 GPU resources.
+	cmd.Reset()
+	r.Destroy(cmd)
+	cmd.Flush(ctx)
+	deleted := 0
+	for i := range allCalls.Length() {
+		fn := allCalls.Index(i).Index(0).String()
+		if fn == "deleteBuffer" || fn == "deleteVertexArray" || fn == "deleteTexture" || fn == "deleteProgram" {
+			deleted++
+		}
+	}
+	if deleted != 6 {
+		t.Fatalf("expected 6 resources deleted on Destroy, got %d", deleted)
 	}
 }

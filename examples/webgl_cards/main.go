@@ -188,7 +188,7 @@ func main() {
 		rowGap := 6 * s
 		pitch := rowH + rowGap
 		totalH := float32(len(rowLabels)) * pitch
-		scrollOffset := float32(math.Mod(t*36.0, float64(totalH)))
+		scrollOffset := float32(math.Mod(t*36.0*float64(s), float64(totalH)))
 
 		for i, label := range rowLabels {
 			ry := innerY + float32(i)*pitch - scrollOffset

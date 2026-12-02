@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"math"
+
 	"github.com/ewaldhorn/godom/webgl/atlas"
 	"github.com/ewaldhorn/godom/webgl/quads"
 )
@@ -18,7 +20,10 @@ func (f *Frame) Render(renderer *quads.Renderer, textAtlas *atlas.Atlas, dpr flo
 	if f.root < 0 || f.root >= len(f.nodes) {
 		return
 	}
-	scale := float32(max(dpr, 1.0))
+	scale := float32(1.0)
+	if dpr > 0 && !math.IsInf(dpr, 0) {
+		scale = float32(dpr)
+	}
 	f.renderNode(f.root, renderer, textAtlas, dpr, scale)
 }
 
@@ -89,7 +94,12 @@ func (f *Frame) renderNode(id int, renderer *quads.Renderer, textAtlas *atlas.At
 	innerW := max(n.OutW-n.PadLeft-n.PadRight, 0)
 	innerH := max(n.OutH-n.PadTop-n.PadBottom, 0)
 
+	if n.Clip {
+		renderer.PushClip(n.OutX*scale, n.OutY*scale, n.OutW*scale, n.OutH*scale)
+	}
+
 	if textAtlas != nil {
+		caretX := innerX
 		switch {
 		case n.LineCount > 0 && n.FirstLine >= 0 && n.FirstLine+n.LineCount <= len(f.lines):
 			_, lineH := textAtlas.MeasureTextRun(n.Font, "Hg", dpr)
@@ -103,7 +113,7 @@ func (f *Frame) renderNode(id int, renderer *quads.Renderer, textAtlas *atlas.At
 				if n.TextCenter {
 					tx += (innerW - line.width) * 0.5
 				}
-				f.emitTextLine(renderer, textAtlas, n.Font, n.Text[line.start:line.end], tx, lineY, dpr, scale, n.TextColor)
+				caretX = f.emitTextLine(renderer, textAtlas, n.Font, n.Text[line.start:line.end], tx, lineY, dpr, scale, n.TextColor)
 				lineY += lineH + n.LineGap
 			}
 
@@ -113,50 +123,46 @@ func (f *Frame) renderNode(id int, renderer *quads.Renderer, textAtlas *atlas.At
 				tx += (innerW - n.textW) * 0.5
 			}
 			ty := innerY + (innerH-n.textH)*0.5
-			endX := f.emitTextLine(renderer, textAtlas, n.Font, n.Text, tx, ty, dpr, scale, n.TextColor)
-			if n.ShowCaret && n.FocusKey != "" && n.FocusKey == f.focusedKey {
-				caretH := max(n.textH-4, 12)
-				caretY := innerY + (innerH-caretH)*0.5
-				renderer.AddBox(quads.Box{
-					X:  (endX + 1) * scale,
-					Y:  caretY * scale,
-					W:  2 * scale,
-					H:  caretH * scale,
-					Bg: n.CaretColor,
-				})
-			}
+			caretX = f.emitTextLine(renderer, textAtlas, n.Font, n.Text, tx, ty, dpr, scale, n.TextColor)
 
 		case n.Placeholder != "":
 			tx := innerX
 			if n.TextCenter {
 				tx += (innerW - n.textW) * 0.5
 			}
+			caretX = tx
 			ty := innerY + (innerH-n.textH)*0.5
 			f.emitTextLine(renderer, textAtlas, n.Font, n.Placeholder, tx, ty, dpr, scale, n.PlaceholderColor)
-			if n.ShowCaret && n.FocusKey != "" && n.FocusKey == f.focusedKey {
-				caretH := max(n.textH-4, 12)
-				caretY := innerY + (innerH-caretH)*0.5
-				renderer.AddBox(quads.Box{
-					X:  (innerX + 1) * scale,
-					Y:  caretY * scale,
-					W:  2 * scale,
-					H:  caretH * scale,
-					Bg: n.CaretColor,
-				})
+		}
+
+		if n.ShowCaret && n.FocusKey != "" && n.FocusKey == f.focusedKey {
+			if n.Text == "" && n.Placeholder == "" && n.TextCenter {
+				caretX = innerX + innerW*0.5
 			}
+			baseH := n.textH
+			if baseH <= 0 {
+				_, baseH = textAtlas.MeasureTextRun(n.Font, "Hg", dpr)
+				if baseH <= 0 {
+					baseH = 16
+				}
+			}
+			caretH := max(baseH-4, 12)
+			caretY := innerY + (innerH-caretH)*0.5
+			renderer.AddBox(quads.Box{
+				X:  (caretX + 1) * scale,
+				Y:  caretY * scale,
+				W:  2 * scale,
+				H:  caretH * scale,
+				Bg: n.CaretColor,
+			})
 		}
 	}
 
+	for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+		f.renderNode(cid, renderer, textAtlas, dpr, scale)
+	}
 	if n.Clip {
-		renderer.PushClip(n.OutX*scale, n.OutY*scale, n.OutW*scale, n.OutH*scale)
-		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
-			f.renderNode(cid, renderer, textAtlas, dpr, scale)
-		}
 		renderer.PopClip()
-	} else {
-		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
-			f.renderNode(cid, renderer, textAtlas, dpr, scale)
-		}
 	}
 
 	if n.ShowScrollbar && n.contentH > innerH && innerH > 0 {
@@ -164,8 +170,8 @@ func (f *Frame) renderNode(id int, renderer *quads.Renderer, textAtlas *atlas.At
 		barX := n.OutX + n.OutW - barW - 3
 		trackY := innerY
 		trackH := innerH
-		thumbH := max((innerH/n.contentH)*trackH, 24)
-		maxScroll := max(n.contentH-innerH, 1)
+		thumbH := min(max((innerH/n.contentH)*trackH, 24), trackH)
+		maxScroll := n.contentH - innerH
 		frac := min(max(n.ScrollY/maxScroll, 0), 1)
 		thumbY := trackY + frac*(trackH-thumbH)
 

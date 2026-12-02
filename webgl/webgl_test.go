@@ -22,23 +22,25 @@ func newMockWebGL2() js.Value {
 			deleteVertexArray(o) { this.calls.push(["deleteVertexArray", o ? o.id : 0]); },
 			createTexture() { const o = { kind: "tex", id: nextObj++ }; this.calls.push(["createTexture", o.id]); return o; },
 			deleteTexture(o) { this.calls.push(["deleteTexture", o ? o.id : 0]); },
-			createFramebuffer() { const o = { kind: "fbo", id: nextObj++ }; return o; },
-			deleteFramebuffer(o) {},
-			createRenderbuffer() { const o = { kind: "rbo", id: nextObj++ }; return o; },
-			deleteRenderbuffer(o) {},
+			createFramebuffer() { const o = { kind: "fbo", id: nextObj++ }; this.calls.push(["createFramebuffer", o.id]); return o; },
+			deleteFramebuffer(o) { this.calls.push(["deleteFramebuffer", o ? o.id : 0]); },
+			createRenderbuffer() { const o = { kind: "rbo", id: nextObj++ }; this.calls.push(["createRenderbuffer", o.id]); return o; },
+			deleteRenderbuffer(o) { this.calls.push(["deleteRenderbuffer", o ? o.id : 0]); },
 			createShader(t) { return { kind: "shader", type: t, id: nextObj++ }; },
 			shaderSource(s, src) { s.src = src; },
 			compileShader(s) { s.ok = !this.failCompile; },
-			getShaderParameter(s, p) { return !!s.ok; },
+			getShaderParameter(s, p) { return this.contextLost ? null : !!s.ok; },
 			getShaderInfoLog(s) { return s.ok ? "" : "mock syntax error"; },
-			deleteShader(s) { s.deleted = true; },
-			createProgram() { return { kind: "program", id: nextObj++ }; },
+			deleteShader(s) { s.deleted = true; this.calls.push(["deleteShader", s.id]); },
+			detachShader(p, s) { this.calls.push(["detachShader", p.id, s.id]); },
+			createProgram() { return this.contextLost ? null : { kind: "program", id: nextObj++ }; },
 			attachShader(p, s) {},
-			linkProgram(p) { p.ok = true; },
-			getProgramParameter(p, param) { return !!p.ok; },
-			getProgramInfoLog(p) { return ""; },
+			linkProgram(p) { p.ok = !this.failLink; },
+			getProgramParameter(p, param) { return this.contextLost ? null : !!p.ok; },
+			getProgramInfoLog(p) { return p.ok ? "" : "mock link error"; },
 			deleteProgram(p) { this.calls.push(["deleteProgram", p ? p.id : 0]); },
 			getUniformLocation(p, name) { return { kind: "uniform", prog: p.id, name: name }; },
+			getUniformBlockIndex(p, name) { return name === "BlockA" ? 3 : 0xFFFFFFFF; },
 			viewport(x, y, w, h) { this.calls.push(["viewport", x, y, w, h]); },
 			scissor(x, y, w, h) { this.calls.push(["scissor", x, y, w, h]); },
 			clearColor(r, g, b, a) { this.calls.push(["clearColor", r, g, b, a]); },
@@ -90,18 +92,18 @@ func newMockWebGL2() js.Value {
 			texImage2D(...args) { this.calls.push(["texImage2D", args.length, args[0], args[args.length - 1]]); },
 			texSubImage2D(...args) { this.calls.push(["texSubImage2D", args.length, args[0], args[2], args[3], args[args.length - 1]]); },
 			generateMipmap(t) { this.calls.push(["generateMipmap", t]); },
-			bindFramebuffer(t, o) {},
-			framebufferTexture2D() {},
-			bindRenderbuffer(t, o) {},
-			renderbufferStorage() {},
-			framebufferRenderbuffer() {},
+			bindFramebuffer(t, o) { this.calls.push(["bindFramebuffer", t, o ? o.id : 0]); },
+			framebufferTexture2D(t, att, tt, tex, lvl) { this.calls.push(["framebufferTexture2D", t, att, tex ? tex.id : 0, lvl]); },
+			bindRenderbuffer(t, o) { this.calls.push(["bindRenderbuffer", t, o ? o.id : 0]); },
+			renderbufferStorage(t, fmt, w, h) { this.calls.push(["renderbufferStorage", t, fmt, w, h]); },
+			framebufferRenderbuffer(t, att, rt, rbo) { this.calls.push(["framebufferRenderbuffer", t, att, rbo ? rbo.id : 0]); },
 			drawArrays(m, f, c) { this.calls.push(["drawArrays", m, f, c]); },
 			drawElements(m, c, t, o) { this.calls.push(["drawElements", m, c, t, o]); },
 			drawArraysInstanced(m, f, c, ic) { this.calls.push(["drawArraysInstanced", m, f, c, ic]); },
 			drawElementsInstanced(m, c, t, o, ic) { this.calls.push(["drawElementsInstanced", m, c, t, o, ic]); },
 			getError() { return 0; },
 			checkFramebufferStatus() { return 0x8CD5; },
-			getParameter(p) { return 42; }
+			getParameter(p) { return this.contextLost ? null : 42; }
 		};
 	})()`)
 }
@@ -358,4 +360,107 @@ func TestDispatcherReplayAndIsolation(t *testing.T) {
 	}
 
 	ctx.UnregisterSource(srcID)
+}
+
+func TestHardenedOpsFBOsTypedViewsAndContextLoss(t *testing.T) {
+	mockGL := newMockWebGL2()
+	ctx := NewContext(dom.Handle(mockGL))
+
+	prog, err := ctx.CompileProgram("vs", "fs")
+	if err != nil {
+		t.Fatalf("CompileProgram failed: %v", err)
+	}
+	if idx := ctx.GetUniformBlockIndex(prog, "BlockA"); idx != 3 {
+		t.Fatalf("expected uniform block index 3, got %d", idx)
+	}
+	if idx := ctx.GetUniformBlockIndex(prog, "Missing"); idx != INVALID_INDEX {
+		t.Fatalf("expected INVALID_INDEX for missing block, got %d", idx)
+	}
+
+	cmd := NewCommandBuffer(8192)
+	uLoc := ctx.AllocUniform()
+	fbo := ctx.AllocFramebuffer()
+	rbo := ctx.AllocRenderbuffer()
+	tex := ctx.AllocTexture()
+	buf := ctx.AllocBuffer()
+
+	cmd.CreateFramebuffer(fbo)
+	cmd.BindFramebuffer(FRAMEBUFFER, fbo)
+	cmd.CreateTexture(tex)
+	cmd.BindTexture(TEXTURE_2D, tex)
+	// Test bounded UNSIGNED_BYTE upload, null upload, HALF_FLOAT typedView, and unaligned float recovery.
+	cmd.TexImage2DBytes(TEXTURE_2D, 0, int32(RGBA), 1, 1, 0, RGBA, UNSIGNED_BYTE, []byte{10, 20, 30, 40})
+	cmd.TexImage2DBytes(TEXTURE_2D, 1, int32(RGBA16F), 1, 1, 0, RGBA, HALF_FLOAT, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	cmd.TexImage2DBytes(TEXTURE_2D, 2, int32(RGBA), 1, 1, 0, RGBA, FLOAT, []byte{1, 2, 3}) // unaligned skipped without aborting stream
+	cmd.FramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, tex, 0)
+	cmd.CreateRenderbuffer(rbo)
+	cmd.BindRenderbuffer(RENDERBUFFER, rbo)
+	cmd.RenderbufferStorage(RENDERBUFFER, DEPTH24_STENCIL8, 16, 16)
+	cmd.FramebufferRenderbuffer(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, RENDERBUFFER, rbo)
+	cmd.CreateBuffer(buf)
+	cmd.BindBuffer(ARRAY_BUFFER, buf)
+	cmd.BufferSubDataU16(ARRAY_BUFFER, 0, []uint16{1, 2, 3})
+	cmd.BufferSubDataU32(ARRAY_BUFFER, 8, []uint32{10, 20})
+	cmd.CacheUniformLocation(uLoc, prog, "uTest")
+	cmd.Uniform1i(uLoc, 7)
+	cmd.DeleteProgram(prog)
+	// Uniform call after DeleteProgram should be ignored cleanly (no location retained).
+	cmd.Uniform1i(uLoc, 99)
+	cmd.DeleteFramebuffer(fbo)
+	cmd.DeleteRenderbuffer(rbo)
+	cmd.DeleteTexture(tex)
+	cmd.DeleteBuffer(buf)
+	cmd.Flush(ctx)
+
+	calls := mockGL.Get("calls")
+	var sawDetach, sawFBO, sawRBO, sawDelProg, sawU16Sub, sawTexByteLen4, sawTexHalfFloat bool
+	uniformCount := 0
+	for i := range calls.Length() {
+		c := calls.Index(i)
+		switch c.Index(0).String() {
+		case "detachShader":
+			sawDetach = true
+		case "framebufferTexture2D":
+			sawFBO = true
+		case "framebufferRenderbuffer":
+			sawRBO = true
+		case "deleteProgram":
+			sawDelProg = true
+		case "uniform1i":
+			uniformCount++
+		case "bufferSubData":
+			if c.Index(3).Length() == 6 {
+				sawU16Sub = true
+			}
+		case "texImage2D":
+			arg := c.Index(3)
+			if arg.Get("constructor").Get("name").String() == "Uint8Array" && arg.Length() == 4 {
+				sawTexByteLen4 = true
+			}
+			if arg.Get("constructor").Get("name").String() == "Uint16Array" && arg.Length() == 4 {
+				sawTexHalfFloat = true
+			}
+		}
+	}
+	if !sawDetach || !sawFBO || !sawRBO || !sawDelProg || !sawU16Sub || !sawTexByteLen4 || !sawTexHalfFloat {
+		t.Fatalf("missing expected WebGL2 calls: detach=%v fbo=%v rbo=%v delProg=%v u16=%v u8len4=%v hf=%v",
+			sawDetach, sawFBO, sawRBO, sawDelProg, sawU16Sub, sawTexByteLen4, sawTexHalfFloat)
+	}
+	if uniformCount != 1 {
+		t.Fatalf("expected uniform1i to fire once before DeleteProgram and be pruned after, got %d", uniformCount)
+	}
+
+	// Test link failure and context loss safety (no syscall/js panics).
+	mockGL.Set("failLink", true)
+	if _, err := ctx.CompileProgram("vs", "fs"); err == nil {
+		t.Fatal("expected link failure error")
+	}
+	mockGL.Set("failLink", false)
+	mockGL.Set("contextLost", true)
+	if _, err := ctx.CompileProgram("vs", "fs"); err == nil {
+		t.Fatal("expected CompileProgram error when context is lost")
+	}
+	if got := ctx.GetParameterInt(TEXTURE_BINDING_2D); got != 0 {
+		t.Fatalf("expected GetParameterInt=0 when context is lost, got %d", got)
+	}
 }

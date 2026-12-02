@@ -23,19 +23,70 @@ type App struct {
 	clearColor [4]float32
 	renderFn   func(*Frame)
 	dirty      bool
+	started    bool
+	closed     bool
 
 	mouseX     float32
 	mouseY     float32
 	hasMouse   bool
 	focusedKey string
 	dragNodeID int
+	dragKey    string
+	lastCursor string
 
 	renderedFrames int
 	lastQuads      int
 	lastOps        int
 	lastBytes      int
 
-	stopFns []func()
+	stopLoop func()
+	stopFns  []func()
+}
+
+func (a *App) setCursor(cursor string) {
+	if cursor == a.lastCursor {
+		return
+	}
+	a.lastCursor = cursor
+	if !a.canvas.IsValid() {
+		return
+	}
+	st := js.Value(a.canvas).Get("style")
+	if st.Truthy() {
+		st.Set("cursor", cursor)
+	}
+}
+
+func (a *App) syncFocus(key string) {
+	a.focusedKey = key
+	if a.frame != nil {
+		a.frame.SetFocusedKey(key)
+	}
+}
+
+func (a *App) activeDragNodeID() int {
+	if a.dragKey != "" {
+		for i := range a.frame.nodes {
+			n := &a.frame.nodes[i]
+			if n.FocusKey == a.dragKey && n.DragIdx >= 0 {
+				a.dragNodeID = i
+				return i
+			}
+		}
+	}
+	return a.dragNodeID
+}
+
+func (a *App) canvasLocalCoords(e dom.Event) (float32, float32) {
+	cv := js.Value(a.canvas)
+	if cv.Truthy() && cv.Get("getBoundingClientRect").Type() == js.TypeFunction {
+		rect := cv.Call("getBoundingClientRect")
+		if rect.Truthy() {
+			return float32(float64(e.ClientX()) - rect.Get("left").Float()),
+				float32(float64(e.ClientY()) - rect.Get("top").Float())
+		}
+	}
+	return float32(e.OffsetX()), float32(e.OffsetY())
 }
 
 // NewApp initializes a WebGL2 quad renderer, glyph atlas, and DOM input listeners for canvas.
@@ -66,7 +117,7 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 		renderFn:   renderFn,
 		dirty:      true,
 		dragNodeID: -1,
-		stopFns:    make([]func(), 0, 7),
+		stopFns:    make([]func(), 0, 8),
 	}
 
 	app.stopFns = append(app.stopFns,
@@ -75,22 +126,21 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 			app.mouseY = float32(e.OffsetY())
 			app.hasMouse = true
 			if app.dragNodeID >= 0 {
-				if app.frame.DispatchDrag(app.dragNodeID, app.mouseX, app.mouseY) {
-					app.MarkDirty()
-				}
 				return
 			}
 			changed, _ := app.frame.UpdateHover(app.mouseX, app.mouseY)
-			cursor := app.frame.CursorAt(app.mouseX, app.mouseY)
-			js.Value(app.canvas).Get("style").Set("cursor", cursor)
+			app.setCursor(app.frame.CursorAt(app.mouseX, app.mouseY))
 			if changed {
 				app.MarkDirty()
 			}
 		}),
 		canvas.OnEvent("mouseleave", func(e dom.Event) {
 			app.hasMouse = false
+			if app.dragNodeID >= 0 {
+				return
+			}
 			changed, _ := app.frame.UpdateHover(-1, -1)
-			js.Value(app.canvas).Get("style").Set("cursor", "default")
+			app.setCursor("default")
 			if changed {
 				app.MarkDirty()
 			}
@@ -102,11 +152,16 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 			x, y := float32(e.OffsetX()), float32(e.OffsetY())
 			nextFocus := app.frame.FocusTargetAt(x, y)
 			if nextFocus != app.focusedKey {
-				app.focusedKey = nextFocus
+				app.syncFocus(nextFocus)
 				app.MarkDirty()
 			}
 			if dragID, dragging := app.frame.StartDrag(x, y); dragging {
 				app.dragNodeID = dragID
+				if n := app.frame.NodeAt(dragID); n != nil {
+					app.dragKey = n.FocusKey
+				} else {
+					app.dragKey = ""
+				}
 				app.MarkDirty()
 				return
 			}
@@ -115,51 +170,93 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 			}
 		}),
 		canvas.OnEvent("wheel", func(e dom.Event) {
+			raw := e.Raw()
+			if !raw.Truthy() {
+				return
+			}
 			x, y := float32(e.OffsetX()), float32(e.OffsetY())
-			deltaY := float32(e.Raw().Get("deltaY").Float())
+			deltaY := float32(raw.Get("deltaY").Float())
+			switch raw.Get("deltaMode").Int() {
+			case 1:
+				deltaY *= 20
+			case 2:
+				deltaY *= 400
+			}
 			if app.frame.DispatchWheel(x, y, deltaY) {
 				e.PreventDefault()
 				app.MarkDirty()
 			}
 		}),
-		dom.Window.On("mouseup", func() {
-			app.dragNodeID = -1
-		}),
-		dom.Window.OnEvent("keydown", func(e dom.Event) {
-			if app.focusedKey == "" {
-				return
-			}
-			raw := e.Raw()
-			if raw.Truthy() && (raw.Get("ctrlKey").Bool() || raw.Get("metaKey").Bool() || raw.Get("altKey").Bool()) {
-				return
-			}
-			key := e.Key()
-			switch key {
-			case "":
-				return
-			case "Escape":
-				app.focusedKey = ""
-				app.MarkDirty()
-			case "Tab":
-				e.PreventDefault()
-				shift := raw.Truthy() && raw.Get("shiftKey").Bool()
-				if next := app.frame.CycleFocus(shift); next != "" {
-					app.focusedKey = next
-					app.MarkDirty()
-				}
-			default:
-				if app.frame.DispatchKey(app.focusedKey, key) {
-					if key == "Backspace" || key == " " || key == "Enter" {
-						e.PreventDefault()
-					}
-					app.MarkDirty()
-				}
-			}
-		}),
-		dom.Window.On("resize", func() {
-			app.MarkDirty()
-		}),
 	)
+
+	if dom.Window.IsValid() {
+		app.stopFns = append(app.stopFns,
+			dom.Window.OnEvent("mousemove", func(e dom.Event) {
+				if app.dragNodeID < 0 {
+					return
+				}
+				cx, cy := app.canvasLocalCoords(e)
+				if id := app.activeDragNodeID(); id >= 0 {
+					if app.frame.DispatchDrag(id, cx, cy) {
+						app.MarkDirty()
+					}
+				}
+			}),
+			dom.Window.On("mouseup", func() {
+				if app.dragNodeID < 0 {
+					return
+				}
+				app.dragNodeID = -1
+				app.dragKey = ""
+				if app.hasMouse {
+					changed, _ := app.frame.UpdateHover(app.mouseX, app.mouseY)
+					app.setCursor(app.frame.CursorAt(app.mouseX, app.mouseY))
+					if changed {
+						app.MarkDirty()
+					}
+				} else {
+					app.frame.UpdateHover(-1, -1)
+					app.setCursor("default")
+				}
+			}),
+			dom.Window.OnEvent("keydown", func(e dom.Event) {
+				raw := e.Raw()
+				if raw.Truthy() && (raw.Get("ctrlKey").Bool() || raw.Get("metaKey").Bool()) {
+					return
+				}
+				key := e.Key()
+				switch key {
+				case "", "Shift", "Control", "Alt", "Meta", "CapsLock":
+					return
+				case "Escape":
+					if app.focusedKey != "" {
+						app.syncFocus("")
+						app.MarkDirty()
+					}
+				case "Tab":
+					e.PreventDefault()
+					shift := raw.Truthy() && raw.Get("shiftKey").Bool()
+					if next := app.frame.CycleFocus(shift); next != "" {
+						app.syncFocus(next)
+						app.MarkDirty()
+					}
+				default:
+					if app.focusedKey == "" {
+						return
+					}
+					if app.frame.DispatchKey(app.focusedKey, key) {
+						if key == "Backspace" || key == " " || key == "Enter" {
+							e.PreventDefault()
+						}
+						app.MarkDirty()
+					}
+				}
+			}),
+			dom.Window.On("resize", func() {
+				app.MarkDirty()
+			}),
+		)
+	}
 
 	return app, nil
 }
@@ -181,7 +278,7 @@ func (a *App) FocusedKey() string { return a.focusedKey }
 // SetFocusedKey updates keyboard focus programmatically and marks the frame dirty.
 func (a *App) SetFocusedKey(key string) {
 	if key != a.focusedKey {
-		a.focusedKey = key
+		a.syncFocus(key)
 		a.MarkDirty()
 	}
 }
@@ -204,6 +301,9 @@ func (a *App) AtlasCount() int { return a.atlas.Count() }
 // Step executes one dirty checked frame tick and reports whether a render pass occurred.
 // Clean idle frames skip layout, vertex generation, and WebGL2 flush completely.
 func (a *App) Step() bool {
+	if a.closed {
+		return false
+	}
 	w, h, resized := dom.CanvasResizeToDisplaySize(a.canvas)
 	if w <= 0 || h <= 0 {
 		return false
@@ -232,8 +332,7 @@ func (a *App) Step() bool {
 	}
 	if a.hasMouse {
 		a.frame.UpdateHover(a.mouseX, a.mouseY)
-		cursor := a.frame.CursorAt(a.mouseX, a.mouseY)
-		js.Value(a.canvas).Get("style").Set("cursor", cursor)
+		a.setCursor(a.frame.CursorAt(a.mouseX, a.mouseY))
 	}
 
 	a.renderer.Begin(float32(w), float32(h))
@@ -255,16 +354,43 @@ func (a *App) Step() bool {
 }
 
 // Start begins the requestAnimationFrame loop and returns a stop function that halts the loop
-// and unregisters all DOM event listeners.
+// and unregisters all DOM event listeners. Calling Start multiple times is a no op.
 func (a *App) Start() (stop func()) {
-	stopLoop := dom.StartLoop(func() {
-		a.Step()
-	})
+	if a.closed {
+		return func() {}
+	}
+	if !a.started {
+		a.started = true
+		a.stopLoop = dom.StartLoop(func() {
+			a.Step()
+		})
+	}
 	return func() {
-		stopLoop()
-		for _, fn := range a.stopFns {
+		a.Close()
+	}
+}
+
+// Close halts the animation loop (if running), unregisters all DOM event listeners, and releases
+// GPU and offscreen Canvas2D resources owned by App.
+func (a *App) Close() {
+	if a.closed {
+		return
+	}
+	a.closed = true
+	if a.stopLoop != nil {
+		a.stopLoop()
+		a.stopLoop = nil
+	}
+	for _, fn := range a.stopFns {
+		if fn != nil {
 			fn()
 		}
-		a.stopFns = nil
+	}
+	a.stopFns = nil
+	if a.cmd != nil && a.gl != nil {
+		a.cmd.Reset()
+		a.renderer.Destroy(a.cmd)
+		a.atlas.Destroy(a.gl, a.cmd)
+		a.cmd.Flush(a.gl)
 	}
 }

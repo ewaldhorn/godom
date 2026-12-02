@@ -21,6 +21,8 @@ func (f *Frame) Layout(rootW, rootH float32, dpr float64, measurer TextMeasurer)
 		return
 	}
 	f.lines = f.lines[:0]
+	f.flexMain = f.flexMain[:0]
+	f.flexLocked = f.flexLocked[:0]
 	f.measurer = measurer
 	f.dpr = dpr
 	f.measure(f.root, dpr, measurer)
@@ -29,11 +31,16 @@ func (f *Frame) Layout(rootW, rootH float32, dpr float64, measurer TextMeasurer)
 
 func (f *Frame) wrapNodeText(id int, maxInnerW float32) (wrappedW, wrappedH float32) {
 	n := &f.nodes[id]
+	if n.LineCount > 0 && n.wrapW == maxInnerW {
+		return n.textW, n.textH
+	}
 	src := n.Text
 	if src == "" {
 		n.FirstLine = -1
 		n.LineCount = 0
 		n.wrapW = maxInnerW
+		n.textW = 0
+		n.textH = 0
 		return 0, 0
 	}
 	if f.measurer == nil {
@@ -50,55 +57,61 @@ func (f *Frame) wrapNodeText(id int, maxInnerW float32) (wrappedW, wrappedH floa
 	total := len(src)
 
 	for pos <= total {
-		// Find next explicit newline.
 		paraEnd := pos
 		for paraEnd < total && src[paraEnd] != '\n' {
 			paraEnd++
 		}
-
-		// Wrap paragraph [pos, paraEnd) by space separated words.
-		lineStart := pos
-		for lineStart < paraEnd {
-			// Skip leading spaces on wrapped continuation lines.
-			for lineStart < paraEnd && src[lineStart] == ' ' {
-				lineStart++
-			}
-			if lineStart >= paraEnd {
-				break
-			}
-
-			lineEnd := lineStart
-			var lineW float32
-			cursor := lineStart
-			for cursor < paraEnd {
-				wordEnd := cursor
-				for wordEnd < paraEnd && src[wordEnd] != ' ' {
-					wordEnd++
-				}
-				candW, _ := f.measurer.MeasureText(n.Font, src[lineStart:wordEnd], f.dpr)
-				if lineEnd > lineStart && candW > maxInnerW {
-					break
-				}
-				lineEnd = wordEnd
-				lineW = candW
-				cursor = wordEnd
-				for cursor < paraEnd && src[cursor] == ' ' {
-					cursor++
-				}
-			}
-
-			f.lines = append(f.lines, textLine{start: lineStart, end: lineEnd, width: lineW})
-			wrappedW = max(wrappedW, lineW)
-
-			lineStart = lineEnd
-			for lineStart < paraEnd && src[lineStart] == ' ' {
-				lineStart++
-			}
+		lineEndTrim := paraEnd
+		if lineEndTrim > pos && src[lineEndTrim-1] == '\r' {
+			lineEndTrim--
 		}
 
-		if paraEnd == pos && paraEnd < total {
-			// Preserve blank lines created by consecutive newlines.
-			f.lines = append(f.lines, textLine{start: pos, end: pos, width: 0})
+		if lineEndTrim == pos {
+			if paraEnd < total || pos > 0 {
+				f.lines = append(f.lines, textLine{start: pos, end: pos, width: 0})
+			}
+		} else {
+			lineStart := pos
+			firstInPara := true
+			for lineStart < lineEndTrim {
+				if !firstInPara {
+					for lineStart < lineEndTrim && src[lineStart] == ' ' {
+						lineStart++
+					}
+					if lineStart >= lineEndTrim {
+						break
+					}
+				}
+				firstInPara = false
+
+				lineEnd := lineStart
+				var lineW float32
+				cursor := lineStart
+				for cursor < lineEndTrim {
+					wordEnd := cursor
+					for wordEnd < lineEndTrim && src[wordEnd] == ' ' {
+						wordEnd++
+					}
+					for wordEnd < lineEndTrim && src[wordEnd] != ' ' {
+						wordEnd++
+					}
+					candW, _ := f.measurer.MeasureText(n.Font, src[lineStart:wordEnd], f.dpr)
+					if lineEnd > lineStart && candW > maxInnerW {
+						break
+					}
+					lineEnd = wordEnd
+					lineW = candW
+					cursor = wordEnd
+				}
+
+				f.lines = append(f.lines, textLine{start: lineStart, end: lineEnd, width: lineW})
+				wrappedW = max(wrappedW, lineW)
+
+				lineStart = lineEnd
+				for lineStart < lineEndTrim && src[lineStart] == ' ' {
+					lineStart++
+				}
+			}
 		}
 
 		if paraEnd >= total {
@@ -203,6 +216,108 @@ func (f *Frame) childGrow(n *Node, isRow bool) float32 {
 	return 0
 }
 
+func (f *Frame) subtreeHasWrap(id int) bool {
+	n := &f.nodes[id]
+	if n.Wrap && n.Text != "" {
+		return true
+	}
+	for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+		if f.subtreeHasWrap(cid) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Frame) resolveWrappedHeight(id int, availW float32) float32 {
+	n := &f.nodes[id]
+	if f.measurer == nil {
+		return n.intrinsicH
+	}
+	if n.Wrap && n.Text != "" {
+		innerWrapW := max(availW-n.PadLeft-n.PadRight, 1)
+		ww, wh := f.wrapNodeText(id, innerWrapW)
+		if n.StyleW <= 0 && n.FirstChild == -1 {
+			n.intrinsicW = clampDim(ww+n.PadLeft+n.PadRight, n.MinW, n.MaxW)
+		}
+		if n.StyleH <= 0 && n.FirstChild == -1 {
+			n.intrinsicH = clampDim(wh+n.PadTop+n.PadBottom, n.MinH, n.MaxH)
+		}
+	}
+	if n.FirstChild == -1 {
+		return n.intrinsicH
+	}
+
+	innerW := max(availW-n.PadLeft-n.PadRight, 0)
+	var childrenH float32
+	childCount := 0
+
+	if n.Dir == DirCol {
+		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			childCount++
+			var cw float32
+			switch {
+			case cn.StyleW > 0:
+				cw = cn.StyleW
+			case cn.FillW || n.Align == AlignStretch:
+				cw = innerW
+			case f.subtreeHasWrap(cid):
+				cw = min(cn.intrinsicW, innerW)
+			default:
+				cw = cn.intrinsicW
+			}
+			cw = clampDim(cw, cn.MinW, cn.MaxW)
+			childrenH += f.resolveWrappedHeight(cid, cw)
+		}
+		if childCount > 1 && n.Gap > 0 {
+			childrenH += float32(childCount-1) * n.Gap
+		}
+	} else {
+		var fixedRowW, totalGrow float32
+		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			childCount++
+			g := f.childGrow(cn, true)
+			if g > 0 {
+				totalGrow += g
+			} else {
+				fixedRowW += cn.intrinsicW
+			}
+		}
+		if childCount > 1 && n.Gap > 0 {
+			fixedRowW += float32(childCount-1) * n.Gap
+		}
+		rowRem := max(innerW-fixedRowW, 0)
+		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			g := f.childGrow(cn, true)
+			var cw float32
+			if g > 0 && totalGrow > 0 {
+				cw = rowRem * (g / totalGrow)
+			} else {
+				cw = cn.intrinsicW
+			}
+			cw = clampDim(cw, cn.MinW, cn.MaxW)
+			childrenH = max(childrenH, f.resolveWrappedHeight(cid, cw))
+		}
+	}
+
+	if n.StyleH <= 0 {
+		h := max(n.textH, childrenH) + n.PadTop + n.PadBottom
+		n.intrinsicH = clampDim(h, n.MinH, n.MaxH)
+	}
+	return n.intrinsicH
+}
+
+func (f *Frame) offsetSubtreeY(id int, delta float32) {
+	n := &f.nodes[id]
+	n.OutY += delta
+	for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+		f.offsetSubtreeY(cid, delta)
+	}
+}
+
 func (f *Frame) place(id int, x, y, w, h float32) {
 	n := &f.nodes[id]
 	n.OutX = x
@@ -232,11 +347,14 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 		availCross = innerH
 	}
 
-	// Pre resolve wrapped child heights inside column containers before allocating flex space.
+	// Pre resolve wrapped child heights across nested containers before allocating flex space.
 	if !isRow && f.measurer != nil {
 		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
 			cn := &f.nodes[cid]
-			if cn.Wrap && cn.Text != "" && cn.StyleH <= 0 {
+			if cn.StyleH > 0 {
+				continue
+			}
+			if f.subtreeHasWrap(cid) {
 				var cw float32
 				switch {
 				case cn.StyleW > 0:
@@ -244,12 +362,10 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 				case cn.FillW || n.Align == AlignStretch:
 					cw = availCross
 				default:
-					cw = cn.intrinsicW
+					cw = min(cn.intrinsicW, availCross)
 				}
 				cw = clampDim(cw, cn.MinW, cn.MaxW)
-				innerWrapW := max(cw-cn.PadLeft-cn.PadRight, 1)
-				_, wh := f.wrapNodeText(cid, innerWrapW)
-				cn.intrinsicH = clampDim(wh+cn.PadTop+cn.PadBottom, cn.MinH, cn.MaxH)
+				f.resolveWrappedHeight(cid, cw)
 			}
 		}
 	}
@@ -275,20 +391,112 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 	}
 
 	rem := max(availMain-fixedMain, 0)
+	flexBase := len(f.flexMain)
+	for i := 0; i < childCount; i++ {
+		f.flexMain = append(f.flexMain, 0)
+		f.flexLocked = append(f.flexLocked, false)
+	}
+	mainSizes := f.flexMain[flexBase : flexBase+childCount]
+	locked := f.flexLocked[flexBase : flexBase+childCount]
+
+	remAfterGrow := rem
+	if totalGrow > 0 {
+		// Solve flex grow with freeze on Min/Max clamping so slack redistributes cleanly.
+		remFlex := rem
+		remWeight := totalGrow
+		for {
+			clampedAny := false
+			i := 0
+			for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+				if locked[i] {
+					i++
+					continue
+				}
+				cn := &f.nodes[cid]
+				g := f.childGrow(cn, isRow)
+				if g <= 0 {
+					var base float32
+					if isRow {
+						base = clampDim(cn.intrinsicW, cn.MinW, cn.MaxW)
+					} else {
+						base = clampDim(cn.intrinsicH, cn.MinH, cn.MaxH)
+					}
+					mainSizes[i] = base
+					locked[i] = true
+					i++
+					continue
+				}
+				raw := remFlex * (g / remWeight)
+				var clamped float32
+				if isRow {
+					clamped = clampDim(raw, cn.MinW, cn.MaxW)
+				} else {
+					clamped = clampDim(raw, cn.MinH, cn.MaxH)
+				}
+				if clamped != raw {
+					mainSizes[i] = clamped
+					locked[i] = true
+					remFlex = max(remFlex-clamped, 0)
+					remWeight = max(remWeight-g, 0)
+					clampedAny = true
+					break
+				}
+				i++
+			}
+			if !clampedAny || remWeight <= 0 {
+				break
+			}
+		}
+		usedFlex := float32(0)
+		i := 0
+		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			g := f.childGrow(cn, isRow)
+			if g > 0 {
+				if !locked[i] {
+					raw := float32(0)
+					if remWeight > 0 {
+						raw = remFlex * (g / remWeight)
+					}
+					if isRow {
+						mainSizes[i] = clampDim(raw, cn.MinW, cn.MaxW)
+					} else {
+						mainSizes[i] = clampDim(raw, cn.MinH, cn.MaxH)
+					}
+				}
+				usedFlex += mainSizes[i]
+			}
+			i++
+		}
+		remAfterGrow = max(rem-usedFlex, 0)
+	} else {
+		i := 0
+		for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+			cn := &f.nodes[cid]
+			if isRow {
+				mainSizes[i] = clampDim(cn.intrinsicW, cn.MinW, cn.MaxW)
+			} else {
+				mainSizes[i] = clampDim(cn.intrinsicH, cn.MinH, cn.MaxH)
+			}
+			i++
+		}
+	}
+
 	var mainCursor float32
 	extraGap := baseGap
-	if totalGrow == 0 {
+	if remAfterGrow > 0 {
 		switch n.Justify {
 		case JustifyCenter:
-			mainCursor = rem * 0.5
+			mainCursor = remAfterGrow * 0.5
 		case JustifyEnd:
-			mainCursor = rem
+			mainCursor = remAfterGrow
 		case JustifySpaceBetween:
 			if childCount > 1 {
-				extraGap = baseGap + rem/float32(childCount-1)
+				extraGap = baseGap + remAfterGrow/float32(childCount-1)
 			}
 		}
 	}
+	startCursor := mainCursor
 
 	scrollY := float32(0)
 	if n.Clip {
@@ -296,24 +504,11 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 	}
 
 	var maxChildH float32
+	i := 0
 	for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
 		cn := &f.nodes[cid]
-		g := f.childGrow(cn, isRow)
-
-		var mainSize float32
-		if g > 0 && totalGrow > 0 {
-			mainSize = rem * (g / totalGrow)
-		} else if isRow {
-			mainSize = cn.intrinsicW
-		} else {
-			mainSize = cn.intrinsicH
-		}
-
-		if isRow {
-			mainSize = clampDim(mainSize, cn.MinW, cn.MaxW)
-		} else {
-			mainSize = clampDim(mainSize, cn.MinH, cn.MaxH)
-		}
+		mainSize := mainSizes[i]
+		i++
 
 		var crossSize float32
 		if isRow {
@@ -332,6 +527,8 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 				crossSize = cn.StyleW
 			case cn.FillW || n.Align == AlignStretch:
 				crossSize = availCross
+			case f.subtreeHasWrap(cid):
+				crossSize = min(cn.intrinsicW, availCross)
 			default:
 				crossSize = cn.intrinsicW
 			}
@@ -364,17 +561,25 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 		mainCursor += mainSize + extraGap
 	}
 
+	f.flexMain = f.flexMain[:flexBase]
+	f.flexLocked = f.flexLocked[:flexBase]
+
 	if isRow {
 		n.contentH = maxChildH
 	} else {
-		n.contentH = max(mainCursor-extraGap, 0)
+		n.contentH = max(mainCursor-startCursor-extraGap, 0)
 	}
 
 	if n.scrollTarget != nil {
 		maxScroll := max(n.contentH-innerH, 0)
 		clamped := min(max(*n.scrollTarget, 0), maxScroll)
-		if clamped != *n.scrollTarget {
-			*n.scrollTarget = clamped
+		*n.scrollTarget = clamped
+		n.ScrollY = clamped
+		if n.Clip && clamped != scrollY {
+			delta := scrollY - clamped
+			for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+				f.offsetSubtreeY(cid, delta)
+			}
 		}
 	}
 }
@@ -393,23 +598,15 @@ func (f *Frame) hitTestNode(id int, x, y float32) int {
 	if n.Clip && !inside {
 		return -1
 	}
-	if hit := f.hitChildrenReverse(n.FirstChild, x, y); hit != -1 {
-		return hit
+	for cid := n.LastChild; cid != -1; cid = f.nodes[cid].PrevSibling {
+		if hit := f.hitTestNode(cid, x, y); hit != -1 {
+			return hit
+		}
 	}
 	if inside {
 		return id
 	}
 	return -1
-}
-
-func (f *Frame) hitChildrenReverse(childID int, x, y float32) int {
-	if childID == -1 {
-		return -1
-	}
-	if hit := f.hitChildrenReverse(f.nodes[childID].NextSibling, x, y); hit != -1 {
-		return hit
-	}
-	return f.hitTestNode(childID, x, y)
 }
 
 // UpdateHover updates Hovered flags along the ancestor chain at (x, y) and reports whether the
@@ -463,35 +660,58 @@ func (f *Frame) FocusTargetAt(x, y float32) string {
 	return ""
 }
 
+func (f *Frame) walkTreePreorder(id int, fn func(id int, n *Node) bool) bool {
+	if id < 0 || id >= len(f.nodes) {
+		return false
+	}
+	n := &f.nodes[id]
+	if fn(id, n) {
+		return true
+	}
+	for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {
+		if f.walkTreePreorder(cid, fn) {
+			return true
+		}
+	}
+	return false
+}
+
 // CycleFocus returns the next (or previous when reverse is true) FocusKey in tree order.
 func (f *Frame) CycleFocus(reverse bool) string {
-	if len(f.nodes) == 0 {
+	if f.root < 0 || f.root >= len(f.nodes) {
 		return ""
 	}
 	first := ""
 	prev := ""
 	foundCurrent := false
-	for i := range f.nodes {
-		k := f.nodes[i].FocusKey
+	result := ""
+	f.walkTreePreorder(f.root, func(_ int, n *Node) bool {
+		k := n.FocusKey
 		if k == "" {
-			continue
+			return false
 		}
 		if first == "" {
 			first = k
 		}
 		if reverse {
 			if k == f.focusedKey && prev != "" {
-				return prev
+				result = prev
+				return true
 			}
 			prev = k
 		} else {
 			if foundCurrent {
-				return k
+				result = k
+				return true
 			}
 			if k == f.focusedKey {
 				foundCurrent = true
 			}
 		}
+		return false
+	})
+	if result != "" {
+		return result
 	}
 	if reverse {
 		return prev
@@ -499,19 +719,21 @@ func (f *Frame) CycleFocus(reverse bool) string {
 	return first
 }
 
-// DispatchKey delivers a keyboard key string to the node matching focusKey.
+// DispatchKey delivers a keyboard key string to the node matching focusKey in tree order.
 func (f *Frame) DispatchKey(focusKey, key string) bool {
-	if focusKey == "" {
+	if focusKey == "" || f.root < 0 || f.root >= len(f.nodes) {
 		return false
 	}
-	for i := range f.nodes {
-		n := &f.nodes[i]
+	handled := false
+	f.walkTreePreorder(f.root, func(_ int, n *Node) bool {
 		if n.FocusKey == focusKey && n.KeyIdx >= 0 && n.KeyIdx < len(f.keys) {
 			f.keys[n.KeyIdx](key)
+			handled = true
 			return true
 		}
-	}
-	return false
+		return false
+	})
+	return handled
 }
 
 // StartDrag locates the nearest draggable ancestor at (x, y), fires an initial drag sample,
@@ -553,9 +775,20 @@ func (f *Frame) DispatchClick(x, y float32) bool {
 }
 
 // DispatchWheel invokes the nearest wheel handler along the ancestor chain at (x, y).
+// If a BindScroll container is already at its scroll boundary and does not change offset,
+// bubbling continues to ancestor scrollable containers.
 func (f *Frame) DispatchWheel(x, y, deltaY float32) bool {
 	for cur := f.HitTest(x, y); cur != -1; cur = f.nodes[cur].Parent {
-		if idx := f.nodes[cur].WheelIdx; idx >= 0 && idx < len(f.wheels) {
+		n := &f.nodes[cur]
+		if idx := n.WheelIdx; idx >= 0 && idx < len(f.wheels) {
+			if n.scrollTarget != nil {
+				before := *n.scrollTarget
+				f.wheels[idx](deltaY)
+				if *n.scrollTarget != before {
+					return true
+				}
+				continue
+			}
 			f.wheels[idx](deltaY)
 			return true
 		}

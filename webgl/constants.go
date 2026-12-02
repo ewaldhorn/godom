@@ -80,6 +80,7 @@ const (
 	TEXTURE_2D                     uint32 = 0x0DE1
 	TEXTURE_CUBE_MAP               uint32 = 0x8513
 	TEXTURE_2D_ARRAY               uint32 = 0x8C1A
+	TEXTURE_BINDING_2D             uint32 = 0x8069
 	TEXTURE0                       uint32 = 0x84C0
 	TEXTURE_MAG_FILTER             uint32 = 0x2800
 	TEXTURE_MIN_FILTER             uint32 = 0x2801
@@ -106,12 +107,15 @@ const (
 	SRGB8_ALPHA8                   uint32 = 0x8C43
 	RGBA16F                        uint32 = 0x881A
 	RGBA32F                        uint32 = 0x8814
+	HALF_FLOAT                     uint32 = 0x140B
+	UNSIGNED_INT_24_8              uint32 = 0x84FA
 	DEPTH_COMPONENT16              uint32 = 0x81A5
 	DEPTH_COMPONENT24              uint32 = 0x81A6
 	DEPTH24_STENCIL8               uint32 = 0x88F0
 	UNPACK_ALIGNMENT               uint32 = 0x0CF5
 	UNPACK_FLIP_Y_WEBGL            uint32 = 0x9240
 	UNPACK_PREMULTIPLY_ALPHA_WEBGL uint32 = 0x9241
+	INVALID_INDEX                  uint32 = 0xFFFFFFFF
 
 	// Framebuffers, renderbuffers, shaders, and error codes.
 	FRAMEBUFFER                   uint32 = 0x8D40

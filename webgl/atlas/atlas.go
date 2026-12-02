@@ -141,28 +141,50 @@ func (a *Atlas) Dirty() bool { return a.dirty }
 // Full reports whether an allocation failed because the atlas ran out of shelf space.
 func (a *Atlas) Full() bool { return a.full }
 
-func readMetric(metrics js.Value, name string, fallback float64) float64 {
+func normalizeDPR(dpr float64) float64 {
+	if !(dpr > 0) || math.IsInf(dpr, 0) {
+		return 1.0
+	}
+	return dpr
+}
+
+func readPosMetric(metrics js.Value, name string, fallback float64) float64 {
 	v := metrics.Get(name)
-	if v.IsUndefined() || v.IsNull() {
+	if v.Type() != js.TypeNumber {
 		return fallback
 	}
 	f := v.Float()
-	if f <= 0 {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 		return fallback
 	}
 	return f
 }
 
-func readNonNegMetric(metrics js.Value, name string, fallback float64) float64 {
+func readBoxMetric(metrics js.Value, name string, fallback float64) float64 {
 	v := metrics.Get(name)
-	if v.IsUndefined() || v.IsNull() {
+	if v.Type() != js.TypeNumber {
 		return fallback
 	}
 	f := v.Float()
-	if f < 0 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return fallback
 	}
 	return f
+}
+
+func clipAndPrepCell(c js.Value, font string, dpr float64, px, py, pw, ph int) {
+	c.Call("save")
+	if c.Get("clip").Type() == js.TypeFunction {
+		c.Call("setTransform", 1, 0, 0, 1, 0, 0)
+		c.Call("beginPath")
+		c.Call("rect", px, py, pw, ph)
+		c.Call("clip")
+	}
+	c.Call("setTransform", dpr, 0, 0, dpr, 0, 0)
+	c.Set("font", font)
+	c.Set("fillStyle", "#ffffff")
+	c.Set("textAlign", "left")
+	c.Set("textBaseline", "alphabetic")
 }
 
 func (a *Atlas) getFontMetrics(font string, dpr float64) FontMetrics {
@@ -173,32 +195,37 @@ func (a *Atlas) getFontMetrics(font string, dpr float64) FontMetrics {
 	c := js.Value(a.ctx2d)
 	c.Set("font", font)
 	m := c.Call("measureText", "Hgypq")
-	ascent := readMetric(m, "fontBoundingBoxAscent", readMetric(m, "actualBoundingBoxAscent", 14.0))
-	descent := readMetric(m, "fontBoundingBoxDescent", readMetric(m, "actualBoundingBoxDescent", 4.0))
+	ascent := readPosMetric(m, "fontBoundingBoxAscent", readPosMetric(m, "actualBoundingBoxAscent", 14.0))
+	descent := readPosMetric(m, "fontBoundingBoxDescent", readPosMetric(m, "actualBoundingBoxDescent", 4.0))
 	fm := FontMetrics{Ascent: ascent, Descent: descent}
 	a.fontMetrics[key] = fm
 	return fm
 }
 
-func (a *Atlas) allocRect(w, h int) (x, y int, ok bool) {
+func (a *Atlas) allocRect(w, h int) (x, y int, ok bool, oversized bool) {
 	if w+a.padding*2 > a.width || h+a.padding*2 > a.height {
-		return 0, 0, false
+		return 0, 0, false, true
 	}
-	if a.cursorX+w+a.padding > a.width {
-		a.cursorX = a.padding
-		a.cursorY += a.shelfH + a.padding
-		a.shelfH = 0
+	nx := a.cursorX
+	ny := a.cursorY
+	nShelfH := a.shelfH
+	if nx+w+a.padding > a.width {
+		nx = a.padding
+		ny += nShelfH + a.padding
+		nShelfH = 0
 	}
-	if a.cursorY+h+a.padding > a.height {
-		return 0, 0, false
+	if ny+h+a.padding > a.height {
+		return 0, 0, false, false
 	}
-	x = a.cursorX
-	y = a.cursorY
-	a.cursorX += w + a.padding
-	if h > a.shelfH {
-		a.shelfH = h
+	x = nx
+	y = ny
+	a.cursorX = nx + w + a.padding
+	a.cursorY = ny
+	if h > nShelfH {
+		nShelfH = h
 	}
-	return x, y, true
+	a.shelfH = nShelfH
+	return x, y, true, false
 }
 
 // EnsureText returns cached UV coordinates and CSS layout dimensions for (font, text, dpr),
@@ -207,7 +234,7 @@ func (a *Atlas) EnsureText(font, text string, dpr float64) (Entry, bool) {
 	if text == "" {
 		return Entry{}, true
 	}
-	dpr = max(dpr, 1.0)
+	dpr = normalizeDPR(dpr)
 	key := Key{Font: font, Text: text, DPR: int(dpr*100 + 0.5)}
 	if e, ok := a.entries[key]; ok {
 		return e, true
@@ -216,26 +243,31 @@ func (a *Atlas) EnsureText(font, text string, dpr float64) (Entry, bool) {
 	c := js.Value(a.ctx2d)
 	c.Set("font", font)
 	metrics := c.Call("measureText", text)
-	cssW := readMetric(metrics, "width", float64(len(text))*8.0)
-	ascent := readMetric(metrics, "actualBoundingBoxAscent", 14.0)
-	descent := readMetric(metrics, "actualBoundingBoxDescent", 4.0)
+	cssW := readPosMetric(metrics, "width", float64(len(text))*8.0)
+	ascent := max(readBoxMetric(metrics, "actualBoundingBoxAscent", 14.0), 0.0)
+	descent := max(readBoxMetric(metrics, "actualBoundingBoxDescent", 4.0), 0.0)
+	if ascent+descent <= 0 {
+		ascent = 14.0
+		descent = 4.0
+	}
+	leftBearing := max(readBoxMetric(metrics, "actualBoundingBoxLeft", 0.0), 0.0)
+	rightBearing := max(readBoxMetric(metrics, "actualBoundingBoxRight", cssW), 0.0)
+	runCSSW := max(cssW, leftBearing+rightBearing)
 
 	const marginPx = 2
-	pw := max(int(math.Ceil(cssW*dpr))+marginPx*2, 1)
+	pw := max(int(math.Ceil(runCSSW*dpr))+marginPx*2, 1)
 	ph := max(int(math.Ceil((ascent+descent)*dpr))+marginPx*2, 1)
 
-	px, py, ok := a.allocRect(pw, ph)
+	px, py, ok, oversized := a.allocRect(pw, ph)
 	if !ok {
-		a.full = true
+		if !oversized {
+			a.full = true
+		}
 		return Entry{}, false
 	}
 
-	c.Call("save")
-	c.Call("setTransform", dpr, 0, 0, dpr, 0, 0)
-	c.Set("font", font)
-	c.Set("fillStyle", "#ffffff")
-	c.Set("textBaseline", "alphabetic")
-	c.Call("fillText", text, float64(px+marginPx)/dpr, float64(py+marginPx)/dpr+ascent)
+	clipAndPrepCell(c, font, dpr, px, py, pw, ph)
+	c.Call("fillText", text, float64(px+marginPx)/dpr+leftBearing, float64(py+marginPx)/dpr+ascent)
 	c.Call("restore")
 
 	invW := float32(1.0) / float32(a.width)
@@ -260,7 +292,7 @@ func (a *Atlas) EnsureText(font, text string, dpr float64) (Entry, bool) {
 // EnsureGlyph returns cached UV coordinates and glyph metrics for a single rune, rasterizing
 // it onto the offscreen Canvas2D surface on a cache miss.
 func (a *Atlas) EnsureGlyph(font string, r rune, dpr float64) (GlyphEntry, bool) {
-	dpr = max(dpr, 1.0)
+	dpr = normalizeDPR(dpr)
 	key := GlyphKey{Font: font, Rune: r, DPR: int(dpr*100 + 0.5)}
 	if g, ok := a.glyphs[key]; ok {
 		return g, true
@@ -275,7 +307,7 @@ func (a *Atlas) EnsureGlyph(font string, r rune, dpr float64) (GlyphEntry, bool)
 	c := js.Value(a.ctx2d)
 	c.Set("font", font)
 	m := c.Call("measureText", ch)
-	advance := readMetric(m, "width", 8.0)
+	advance := readPosMetric(m, "width", 8.0)
 
 	if r == ' ' || r == '\t' {
 		entry := GlyphEntry{
@@ -286,22 +318,20 @@ func (a *Atlas) EnsureGlyph(font string, r rune, dpr float64) (GlyphEntry, bool)
 		return entry, true
 	}
 
-	leftBearing := readNonNegMetric(m, "actualBoundingBoxLeft", 0.0)
-	rightBearing := readNonNegMetric(m, "actualBoundingBoxRight", advance)
+	leftBearing := max(readBoxMetric(m, "actualBoundingBoxLeft", 0.0), 0.0)
+	rightBearing := max(readBoxMetric(m, "actualBoundingBoxRight", advance), 0.0)
 	glyphCSSW := max(advance, leftBearing+rightBearing)
 	pw := max(int(math.Ceil(glyphCSSW*dpr))+marginPx*2, 1)
 
-	px, py, ok := a.allocRect(pw, ph)
+	px, py, ok, oversized := a.allocRect(pw, ph)
 	if !ok {
-		a.full = true
+		if !oversized {
+			a.full = true
+		}
 		return GlyphEntry{}, false
 	}
 
-	c.Call("save")
-	c.Call("setTransform", dpr, 0, 0, dpr, 0, 0)
-	c.Set("font", font)
-	c.Set("fillStyle", "#ffffff")
-	c.Set("textBaseline", "alphabetic")
+	clipAndPrepCell(c, font, dpr, px, py, pw, ph)
 	c.Call("fillText", ch, float64(px+marginPx)/dpr+leftBearing, float64(py+marginPx)/dpr+fm.Ascent)
 	c.Call("restore")
 
@@ -330,7 +360,7 @@ func (a *Atlas) MeasureTextRun(font, text string, dpr float64) (w, h float32) {
 	if text == "" {
 		return 0, 0
 	}
-	dpr = max(dpr, 1.0)
+	dpr = normalizeDPR(dpr)
 	for _, r := range text {
 		g, ok := a.EnsureGlyph(font, r, dpr)
 		if ok {
@@ -349,19 +379,21 @@ func (a *Atlas) MeasureTextRun(font, text string, dpr float64) (w, h float32) {
 
 // UploadIfDirty emits a single TexSubImage2DSource command if new glyphs were rasterized.
 func (a *Atlas) UploadIfDirty(cmd *webgl.CommandBuffer) {
-	if !a.dirty {
+	if !a.dirty || cmd == nil || cmd.Overflowed() {
 		return
 	}
+	cmd.ActiveTexture(webgl.TEXTURE0)
 	cmd.BindTexture(webgl.TEXTURE_2D, a.tex)
 	cmd.TexSubImage2DSource(webgl.TEXTURE_2D, 0, 0, 0, webgl.RGBA, webgl.UNSIGNED_BYTE, a.srcID)
-	a.dirty = false
+	if !cmd.Overflowed() {
+		a.dirty = false
+	}
 }
 
 // Clear resets the shelf packer, empties the cache, and clears the offscreen Canvas2D surface.
 func (a *Atlas) Clear() {
 	clear(a.entries)
 	clear(a.glyphs)
-	clear(a.fontMetrics)
 	a.cursorX = a.padding
 	a.cursorY = a.padding
 	a.shelfH = 0
@@ -377,4 +409,23 @@ func (a *Atlas) ResetIfFull() bool {
 	}
 	a.Clear()
 	return true
+}
+
+// Destroy releases the atlas WebGL2 texture and unregisters its offscreen canvas source.
+func (a *Atlas) Destroy(gl *webgl.Context, cmd *webgl.CommandBuffer) {
+	if a == nil {
+		return
+	}
+	if gl != nil && a.srcID != 0 {
+		gl.UnregisterSource(a.srcID)
+		a.srcID = 0
+	}
+	if cmd != nil && a.tex != 0 {
+		cmd.DeleteTexture(a.tex)
+		a.tex = 0
+	}
+	clear(a.entries)
+	clear(a.glyphs)
+	clear(a.fontMetrics)
+	a.dirty = false
 }

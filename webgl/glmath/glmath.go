@@ -91,7 +91,8 @@ func (v Vec3) Cross(o Vec3) Vec3 {
 
 // Len returns the Euclidean length of v.
 func (v Vec3) Len() float32 {
-	return float32(math.Sqrt(float64(v.X*v.X + v.Y*v.Y + v.Z*v.Z)))
+	x, y, z := float64(v.X), float64(v.Y), float64(v.Z)
+	return float32(math.Sqrt(x*x + y*y + z*z))
 }
 
 // Normalize returns a unit length vector pointing in the same direction as v,
@@ -235,7 +236,7 @@ func RotateAxis(axis Vec3, rad float32) Mat4 {
 // Perspective returns a right handed perspective projection matrix for WebGL
 // clip space (z in [-1, 1]). fovyRad is the vertical field of view in radians.
 func Perspective(fovyRad, aspect, near, far float32) Mat4 {
-	if fovyRad <= 0 || aspect == 0 || far == near {
+	if fovyRad <= 0 || fovyRad >= math.Pi || aspect <= 0 || near <= 0 || far <= near {
 		return Identity()
 	}
 	f := float32(1.0 / math.Tan(float64(fovyRad)*0.5))

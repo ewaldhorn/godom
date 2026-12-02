@@ -49,7 +49,7 @@ type Box struct {
 	ShadowBlur   float32
 }
 
-// ColorFromColour converts a godom colour.Colour into normalized linear RGBA floats.
+// ColorFromColour converts a godom colour.Colour into normalized RGBA floats in [0, 1].
 func ColorFromColour(c colour.Colour) [4]float32 {
 	const inv = float32(1.0 / 255.0)
 	return [4]float32{
@@ -71,12 +71,12 @@ layout(location = 6) in vec4 aClip;
 
 uniform vec2 uResolution;
 
-out vec4 vBounds;
-out vec4 vBgColor;
-out vec4 vBorderColor;
-out vec4 vStyle;
+flat out vec4 vBounds;
+flat out vec4 vBgColor;
+flat out vec4 vBorderColor;
+flat out vec4 vStyle;
 out vec2 vUV;
-out vec4 vClip;
+flat out vec4 vClip;
 out vec2 vPixelPos;
 
 void main() {
@@ -104,25 +104,25 @@ precision highp float;
 
 uniform sampler2D uAtlas;
 
-in vec4 vBounds;
-in vec4 vBgColor;
-in vec4 vBorderColor;
-in vec4 vStyle;
+flat in vec4 vBounds;
+flat in vec4 vBgColor;
+flat in vec4 vBorderColor;
+flat in vec4 vStyle;
 in vec2 vUV;
-in vec4 vClip;
+flat in vec4 vClip;
 in vec2 vPixelPos;
 
 out vec4 fragColor;
 
 float roundedBoxSDF(vec2 p, vec2 halfSize, float radius) {
-	float r = min(radius, min(halfSize.x, halfSize.y));
+	float r = clamp(radius, 0.0, min(halfSize.x, halfSize.y));
 	vec2 q = abs(p) - (halfSize - vec2(r));
 	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
 void main() {
 	if (vPixelPos.x < vClip.x || vPixelPos.y < vClip.y ||
-		vPixelPos.x > vClip.x + vClip.z || vPixelPos.y > vClip.y + vClip.w) {
+		vPixelPos.x >= vClip.x + vClip.z || vPixelPos.y >= vClip.y + vClip.w) {
 		discard;
 	}
 
@@ -159,12 +159,18 @@ void main() {
 	if (vStyle.x > 0.0 && vBorderColor.a > 0.0) {
 		float innerDist = dist + vStyle.x;
 		float borderMix = smoothstep(-0.5, 0.5, innerDist);
-		fillCol = mix(vBgColor, vBorderColor, borderMix);
+		float ba = vBorderColor.a * borderMix;
+		float compA = ba + vBgColor.a * (1.0 - ba);
+		vec3 compRGB = compA > 0.0001
+			? (vBorderColor.rgb * ba + vBgColor.rgb * vBgColor.a * (1.0 - ba)) / compA
+			: vec3(0.0);
+		fillCol = vec4(compRGB, compA);
 	}
 
 	vec4 outCol = vec4(fillCol.rgb, fillCol.a * bodyAlpha);
 	if (vStyle.z > 0.0) {
-		float shadowAlpha = (1.0 - smoothstep(0.0, vStyle.z * 1.5, dist)) * 0.45 * vBgColor.a;
+		float baseAlpha = max(vBgColor.a, vBorderColor.a);
+		float shadowAlpha = (1.0 - smoothstep(0.0, vStyle.z * 1.5, dist)) * 0.45 * baseAlpha;
 		float outA = outCol.a + shadowAlpha * (1.0 - outCol.a);
 		vec3 outRGB = outA > 0.0001 ? (outCol.rgb * outCol.a) / outA : vec3(0.0);
 		outCol = vec4(outRGB, outA);
@@ -226,7 +232,8 @@ func NewRenderer(ctx *webgl.Context, cmd *webgl.CommandBuffer, maxQuads ...int) 
 		0.5, 0.5,
 		-0.5, 0.5,
 	}
-	indices := []uint16{0, 1, 2, 0, 2, 3}
+	// CCW winding in NDC after vertex shader Y flip.
+	indices := []uint16{0, 3, 2, 0, 2, 1}
 
 	cmd.CreateVertexArray(r.vao)
 	cmd.BindVertexArray(r.vao)
@@ -252,6 +259,7 @@ func NewRenderer(ctx *webgl.Context, cmd *webgl.CommandBuffer, maxQuads ...int) 
 		cmd.VertexAttribPointer(loc, 4, webgl.FLOAT, false, stride, int32(attr*16))
 		cmd.VertexAttribDivisor(loc, 1)
 	}
+	cmd.BindVertexArray(0)
 
 	cmd.CreateTexture(r.fallbackTex)
 	cmd.BindTexture(webgl.TEXTURE_2D, r.fallbackTex)
@@ -262,7 +270,7 @@ func NewRenderer(ctx *webgl.Context, cmd *webgl.CommandBuffer, maxQuads ...int) 
 	cmd.CacheUniformLocation(r.uRes, r.prog, "uResolution")
 	cmd.CacheUniformLocation(r.uAtlas, r.prog, "uAtlas")
 	cmd.Enable(webgl.BLEND)
-	cmd.BlendFunc(webgl.SRC_ALPHA, webgl.ONE_MINUS_SRC_ALPHA)
+	cmd.BlendFuncSeparate(webgl.SRC_ALPHA, webgl.ONE_MINUS_SRC_ALPHA, webgl.ONE, webgl.ONE_MINUS_SRC_ALPHA)
 
 	return r, nil
 }
@@ -399,7 +407,7 @@ func (r *Renderer) AddTextured(x, y, w, h, u0, v0, u1, v1 float32, tint [4]float
 }
 
 // AddInstance appends a raw QuadInstance, automatically populating the active clip rectangle if
-// q.ClipW is nonpositive.
+// q.ClipW or q.ClipH is nonpositive.
 func (r *Renderer) AddInstance(q QuadInstance) {
 	if q.W <= 0 || q.H <= 0 {
 		return
@@ -421,17 +429,25 @@ func (r *Renderer) Count() int {
 
 // Flush records GPU upload and instanced draw commands for all queued quads into cmd.
 func (r *Renderer) Flush(cmd *webgl.CommandBuffer, atlasTex webgl.TextureID) {
-	if len(r.instances) == 0 {
+	if len(r.instances) == 0 || cmd == nil || cmd.Overflowed() {
 		return
 	}
 
 	const stride = 96
-	if len(r.instances) > r.gpuCap {
-		for r.gpuCap < len(r.instances) {
-			r.gpuCap *= 2
+	nextCap := r.gpuCap
+	if len(r.instances) > nextCap {
+		if nextCap <= 0 {
+			nextCap = DefaultMaxQuads
 		}
-		cmd.BindBuffer(webgl.ARRAY_BUFFER, r.instVBO)
-		cmd.BufferDataAlloc(webgl.ARRAY_BUFFER, uint32(r.gpuCap*stride), webgl.DYNAMIC_DRAW)
+		for nextCap < len(r.instances) {
+			nextCap *= 2
+		}
+	}
+
+	cmd.BindVertexArray(r.vao)
+	cmd.BindBuffer(webgl.ARRAY_BUFFER, r.instVBO)
+	if nextCap > r.gpuCap {
+		cmd.BufferDataAlloc(webgl.ARRAY_BUFFER, uint32(nextCap*stride), webgl.DYNAMIC_DRAW)
 	}
 
 	tex := atlasTex
@@ -441,13 +457,50 @@ func (r *Renderer) Flush(cmd *webgl.CommandBuffer, atlasTex webgl.TextureID) {
 
 	floatSlice := unsafe.Slice((*float32)(unsafe.Pointer(unsafe.SliceData(r.instances))), len(r.instances)*24)
 
+	cmd.Disable(webgl.DEPTH_TEST)
+	cmd.Disable(webgl.CULL_FACE)
+	cmd.Enable(webgl.BLEND)
+	cmd.BlendFuncSeparate(webgl.SRC_ALPHA, webgl.ONE_MINUS_SRC_ALPHA, webgl.ONE, webgl.ONE_MINUS_SRC_ALPHA)
 	cmd.UseProgram(r.prog)
 	cmd.Uniform2f(r.uRes, r.width, r.height)
 	cmd.ActiveTexture(webgl.TEXTURE0)
 	cmd.BindTexture(webgl.TEXTURE_2D, tex)
 	cmd.Uniform1i(r.uAtlas, 0)
-	cmd.BindVertexArray(r.vao)
-	cmd.BindBuffer(webgl.ARRAY_BUFFER, r.instVBO)
 	cmd.BufferSubDataFloats(webgl.ARRAY_BUFFER, 0, floatSlice)
 	cmd.DrawElementsInstanced(webgl.TRIANGLES, 6, webgl.UNSIGNED_SHORT, 0, int32(len(r.instances)))
+
+	if !cmd.Overflowed() && nextCap > r.gpuCap {
+		r.gpuCap = nextCap
+	}
+}
+
+// Destroy releases the shader program, GPU buffers, VAO, and fallback texture owned by Renderer.
+func (r *Renderer) Destroy(cmd *webgl.CommandBuffer) {
+	if r == nil || cmd == nil {
+		return
+	}
+	if r.instVBO != 0 {
+		cmd.DeleteBuffer(r.instVBO)
+		r.instVBO = 0
+	}
+	if r.quadEBO != 0 {
+		cmd.DeleteBuffer(r.quadEBO)
+		r.quadEBO = 0
+	}
+	if r.quadVBO != 0 {
+		cmd.DeleteBuffer(r.quadVBO)
+		r.quadVBO = 0
+	}
+	if r.vao != 0 {
+		cmd.DeleteVertexArray(r.vao)
+		r.vao = 0
+	}
+	if r.fallbackTex != 0 {
+		cmd.DeleteTexture(r.fallbackTex)
+		r.fallbackTex = 0
+	}
+	if r.prog != 0 {
+		cmd.DeleteProgram(r.prog)
+		r.prog = 0
+	}
 }

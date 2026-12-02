@@ -2,6 +2,7 @@
 package dom
 
 import (
+	"math"
 	"strings"
 	"sync/atomic"
 	"syscall/js"
@@ -536,17 +537,29 @@ func CanvasGetWebGL2Context(canvas Handle, opts ...WebGLContextOptions) Handle {
 	return Invalid
 }
 
-// DevicePixelRatio returns window.devicePixelRatio, defaulting to 1.0 if unavailable or nonpositive.
+// DevicePixelRatio returns window.devicePixelRatio, defaulting to 1.0 if unavailable, NaN, infinite, or nonpositive.
 func DevicePixelRatio() float64 {
 	v := js.Global().Get("devicePixelRatio")
-	if v.IsUndefined() || v.IsNull() {
+	if v.Type() != js.TypeNumber {
 		return 1.0
 	}
 	dpr := v.Float()
-	if dpr <= 0 {
+	if !(dpr > 0) || math.IsInf(dpr, 0) {
 		return 1.0
 	}
 	return dpr
+}
+
+func jsIntProp(v js.Value, key string) int {
+	p := v.Get(key)
+	if p.Type() != js.TypeNumber {
+		return 0
+	}
+	f := p.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return int(f)
 }
 
 // CanvasResizeToDisplaySize synchronizes the backing bitmap dimensions of canvas with its CSS
@@ -557,17 +570,17 @@ func CanvasResizeToDisplaySize(canvas Handle) (width, height int, resized bool) 
 		return 0, 0, false
 	}
 	v := js.Value(canvas)
-	curW := v.Get("width").Int()
-	curH := v.Get("height").Int()
-	cssW := v.Get("clientWidth").Int()
-	cssH := v.Get("clientHeight").Int()
+	curW := jsIntProp(v, "width")
+	curH := jsIntProp(v, "height")
+	cssW := jsIntProp(v, "clientWidth")
+	cssH := jsIntProp(v, "clientHeight")
 	if cssW <= 0 || cssH <= 0 {
 		return curW, curH, false
 	}
 
 	dpr := DevicePixelRatio()
-	targetW := max(int(float64(cssW)*dpr+0.5), 1)
-	targetH := max(int(float64(cssH)*dpr+0.5), 1)
+	targetW := max(int(math.Round(float64(cssW)*dpr)), 1)
+	targetH := max(int(math.Round(float64(cssH)*dpr)), 1)
 
 	if curW != targetW || curH != targetH {
 		v.Set("width", targetW)
@@ -595,17 +608,43 @@ func StartAnimationLoop(cb js.Value) (stop func()) {
 // StartLoop drives a 60 FPS animation cycle via requestAnimationFrame using a plain Go callback.
 // It returns a stop function; calling it halts the loop and releases the JS closure.
 func StartLoop(fn func()) (stop func()) {
-	var tick js.Func
-	var stopped atomic.Bool
+	var (
+		tick     js.Func
+		stopped  atomic.Bool
+		inTick   atomic.Bool
+		released atomic.Bool
+		rafID    js.Value
+	)
+	releaseOnce := func() {
+		if released.CompareAndSwap(false, true) {
+			tick.Release()
+		}
+	}
 	tick = js.FuncOf(func(this js.Value, args []js.Value) any {
 		if stopped.Load() {
-			tick.Release()
+			releaseOnce()
 			return nil
 		}
+		inTick.Store(true)
 		fn()
-		js.Global().Call("requestAnimationFrame", tick)
+		inTick.Store(false)
+		if stopped.Load() {
+			releaseOnce()
+			return nil
+		}
+		rafID = js.Global().Call("requestAnimationFrame", tick)
 		return nil
 	})
-	js.Global().Call("requestAnimationFrame", tick)
-	return func() { stopped.Store(true) }
+	rafID = js.Global().Call("requestAnimationFrame", tick)
+	return func() {
+		if !stopped.CompareAndSwap(false, true) {
+			return
+		}
+		if !inTick.Load() {
+			if cancel := js.Global().Get("cancelAnimationFrame"); cancel.Type() == js.TypeFunction && rafID.Truthy() {
+				cancel.Invoke(rafID)
+				releaseOnce()
+			}
+		}
+	}
 }

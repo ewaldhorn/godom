@@ -49,6 +49,7 @@ type Node struct {
 	FirstChild  int
 	LastChild   int
 	NextSibling int
+	PrevSibling int
 
 	Dir      Direction
 	Align    Align
@@ -97,6 +98,7 @@ type Node struct {
 	TextCenter       bool
 	Wrap             bool
 	LineGap          float32
+	hasLineGap       bool
 	FirstLine        int
 	LineCount        int
 	wrapW            float32
@@ -131,6 +133,8 @@ type Frame struct {
 	wheels      []func(float32)
 	keys        []func(string)
 	drags       []func(relX, relY float32)
+	flexMain    []float32
+	flexLocked  []bool
 	focusedKey  string
 	lastHoverID int
 	measurer    TextMeasurer
@@ -151,18 +155,27 @@ func NewFrame(initialCap ...int) *Frame {
 		wheels:      make([]func(float32), 0, 8),
 		keys:        make([]func(string), 0, 8),
 		drags:       make([]func(float32, float32), 0, 8),
+		flexMain:    make([]float32, 0, 32),
+		flexLocked:  make([]bool, 0, 32),
 		lastHoverID: -1,
 	}
 }
 
-// Reset rewinds the node and callback slices while keeping their allocated capacity.
+// Reset clears node/callback references and rewinds slices while keeping their allocated capacity.
 func (f *Frame) Reset() {
+	clear(f.nodes)
+	clear(f.clicks)
+	clear(f.wheels)
+	clear(f.keys)
+	clear(f.drags)
 	f.nodes = f.nodes[:0]
 	f.lines = f.lines[:0]
 	f.clicks = f.clicks[:0]
 	f.wheels = f.wheels[:0]
 	f.keys = f.keys[:0]
 	f.drags = f.drags[:0]
+	f.flexMain = f.flexMain[:0]
+	f.flexLocked = f.flexLocked[:0]
 	f.root = -1
 	f.lastHoverID = -1
 }
@@ -205,6 +218,7 @@ func (f *Frame) addNode(n Node) View {
 	n.FirstChild = -1
 	n.LastChild = -1
 	n.NextSibling = -1
+	n.PrevSibling = -1
 	n.FirstLine = -1
 	n.ClickIdx = -1
 	n.WheelIdx = -1
@@ -267,6 +281,7 @@ func (f *Frame) TextInput(key string, value *string, placeholder string, onSubmi
 	v := f.addNode(Node{
 		Dir:              DirRow,
 		Align:            AlignCenter,
+		Clip:             true,
 		Text:             current,
 		Placeholder:      placeholder,
 		PlaceholderColor: [4]float32{0.48, 0.56, 0.70, 1.0},
@@ -284,7 +299,7 @@ func (f *Frame) TextInput(key string, value *string, placeholder string, onSubmi
 		HasFocusBorder:   true,
 		BorderWidth:      1.5,
 		FocusKey:         key,
-		ShowCaret:        f.IsFocused(key),
+		ShowCaret:        true,
 		CaretColor:       [4]float32{0.95, 0.97, 1.0, 1.0},
 	})
 
@@ -338,8 +353,10 @@ func (f *Frame) Toggle(label string, checked *bool, accent [4]float32, onChange 
 			return
 		}
 		*checked = !*checked
-		if len(onChange) > 0 && onChange[0] != nil {
-			onChange[0](*checked)
+		for _, cb := range onChange {
+			if cb != nil {
+				cb(*checked)
+			}
 		}
 	})
 }
@@ -370,15 +387,17 @@ func (f *Frame) Slider(value *float32, minVal, maxVal float32, accent [4]float32
 		rightSeg.W(0)
 	}
 
-	return f.Div().Row().AlignCenter().H(24).Children(leftSeg, thumb, rightSeg).
+	return f.Div().Row().AlignCenter().MinW(60).H(24).Children(leftSeg, thumb, rightSeg).
 		OnDrag(func(relX, _ float32) {
 			if value == nil || span <= 0 {
 				return
 			}
 			v := minVal + min(max(relX, 0), 1)*span
 			*value = v
-			if len(onChange) > 0 && onChange[0] != nil {
-				onChange[0](v)
+			for _, cb := range onChange {
+				if cb != nil {
+					cb(v)
+				}
 			}
 		})
 }
@@ -717,7 +736,7 @@ func (v View) TextCenter() View {
 func (v View) Wrap() View {
 	if n := v.node(); n != nil {
 		n.Wrap = true
-		if n.LineGap == 0 {
+		if !n.hasLineGap {
 			n.LineGap = 2
 		}
 	}
@@ -728,6 +747,7 @@ func (v View) Wrap() View {
 func (v View) LineGap(px float32) View {
 	if n := v.node(); n != nil {
 		n.LineGap = max(px, 0)
+		n.hasLineGap = true
 	}
 	return v
 }
@@ -803,18 +823,27 @@ func (v View) OnDrag(fn func(relX, relY float32)) View {
 	return v
 }
 
-// Child appends a single child view to this container.
+// Child appends a single unattached child view to this container.
 func (v View) Child(c View) View {
 	if v.f == nil || c.f != v.f || v.id == c.id {
 		return v
 	}
 	pn := v.node()
 	cn := c.node()
-	if pn == nil || cn == nil {
+	if pn == nil || cn == nil || cn.Parent != -1 {
 		return v
+	}
+	// Guard against ancestor cycles and locate the top ancestor for root tracking.
+	topID := v.id
+	for cur := v.id; cur != -1; cur = v.f.nodes[cur].Parent {
+		if cur == c.id {
+			return v
+		}
+		topID = cur
 	}
 	cn.Parent = v.id
 	cn.NextSibling = -1
+	cn.PrevSibling = pn.LastChild
 	if pn.FirstChild == -1 {
 		pn.FirstChild = c.id
 		pn.LastChild = c.id
@@ -823,7 +852,7 @@ func (v View) Child(c View) View {
 		pn.LastChild = c.id
 	}
 	if v.f.root == c.id {
-		v.f.root = v.id
+		v.f.root = topID
 	}
 	return v
 }

@@ -8,7 +8,7 @@ Welcome to the `godom` developer guide! This document covers the package archite
 
 ## Technical Overview
 
-`godom` is a dependency-free, zero-allocation-focused Go package that wraps the browser DOM and Canvas 2D APIs.
+`godom` is a dependency-free, zero-allocation-focused Go package that wraps the browser DOM, Canvas 2D, and WebGL2 APIs alongside a hybrid GPU UI layer.
 - **Target**: `GOOS=js GOARCH=wasm`
 - **Compiler**: Go 1.27 or later
 - **Bridge Layer**: `syscall/js` (standard library)
@@ -283,25 +283,25 @@ The [`canvas_cmd`](canvas_cmd/canvas_cmd.go) package records full frame Canvas2D
 
 ---
 
-### 7. `webgl`, `webgl/quads`, and `webgl/atlas`
+### 7. `webgl`, `webgl/glmath`, `webgl/quads`, and `webgl/atlas`
 
 #### `webgl`
 
 The [`webgl`](webgl/buffer.go) package provides a zero dependency batched WebGL2 command buffer with an embedded JS dispatcher ([`dispatcher.js`](webgl/dispatcher.js)) and per context `WeakMap` resource tables.
 
 * **Strongly typed handles ([`handles.go`](webgl/handles.go))**: `BufferID`, `VertexArrayID`, `ProgramID`, `TextureID`, `FramebufferID`, `RenderbufferID`, `UniformID`, `CanvasSourceID`.
-* **Context & synchronous setup ([`context.go`](webgl/context.go))**: `NewContext(gl dom.Handle)` installs the embedded JS dispatcher automatically (apps with strict CSP headers can also include `webgl/dispatcher.js` via `<script>`). `CompileProgram(vertSrc, fragSrc)` compiles and links shaders synchronously and returns full shader or program info logs on failure. `RegisterSource(src)` registers a DOM canvas, image, or video handle for batched texture uploads.
-* **Async image textures ([`texture.go`](webgl/texture.go))**: `LoadImageTexture(src, opts, onReady)` immediately binds a 1x1 white placeholder texture so draw calls remain valid while the browser `Image` loads, then uploads the decoded image via `RegisterSource` and `TexImage2DSource`, applies `TextureOptions` filtering and wrapping, and optionally generates mipmaps.
+* **Context & synchronous setup ([`context.go`](webgl/context.go))**: `NewContext(gl dom.Handle)` installs the embedded JS dispatcher automatically (apps with strict CSP headers can also include `webgl/dispatcher.js` via `<script>`). `CompileProgram(vertSrc, fragSrc)` compiles, detaches, and links shaders synchronously and returns full shader or program info logs on failure. `RegisterSource(src)` registers a DOM canvas, image, or video handle for batched texture uploads, and `GetUniformBlockIndex(prog, name)` resolves UBO block indices for `UniformBlockBinding`.
+* **Async image textures ([`texture.go`](webgl/texture.go))**: `LoadImageTexture(src, opts, onReady)` immediately binds a 1x1 white placeholder texture (preserving existing GL texture and unpack flip state) so draw calls remain valid while the browser `Image` loads, then uploads the decoded image via `RegisterSource` and `TexImage2DSource`, applies `TextureOptions` filtering and wrapping, and optionally generates mipmaps.
 * **3D math ([`webgl/glmath`](webgl/glmath/glmath.go))**: Zero dependency `float32` vectors (`Vec2`, `Vec3`, `Vec4`) and column major `Mat4` transforms, `Perspective`, `Ortho`, `Ortho2D`, and `LookAt` matrices matching `UniformMatrix4fv`.
-* **Command arena ([`buffer.go`](webgl/buffer.go))**: `NewCommandBuffer(capacity ...int)` defaults to 2 MiB (`DefaultCapacity`), short circuits cleanly on overflow, and reuses a persistent JS `Uint8Array` transfer buffer across `Flush(ctx)` calls to eliminate per frame JS allocations.
+* **Command arena ([`buffer.go`](webgl/buffer.go))**: `NewCommandBuffer(capacity ...int)` defaults to 2 MiB (`DefaultCapacity`), short circuits cleanly on overflow (emitting a console warning when `ctx.Debug()` is true), supports `BufferSubDataFloats`/`BufferSubDataU16`/`BufferSubDataU32`, and caches both the persistent JS `Uint8Array` transfer buffer and dispatcher handle across `Flush(ctx)` calls for zero allocation frame submissions.
 
 #### `webgl/quads`
 
-The [`webgl/quads`](webgl/quads/quads.go) package layers a unified GLSL ES 3.00 instanced signed distance field renderer (`Renderer`) over `webgl`. Each `QuadInstance` is 96 bytes (`24` `float32` fields) and supports solid rounded boxes with borders (`ModeSolid`), alpha tinted text masks (`ModeTextMask`), RGBA textured quads (`ModeTexture`), directional blurred drop shadows (`ModeShadow`), and nested per instance clipping (`PushClip` / `PopClip`).
+The [`webgl/quads`](webgl/quads/quads.go) package layers a unified GLSL ES 3.00 instanced signed distance field renderer (`Renderer`) over `webgl`. Each `QuadInstance` is 96 bytes (`24` `float32` fields) and supports solid rounded boxes with Porter Duff composited borders (`ModeSolid`), alpha tinted text masks (`ModeTextMask`), RGBA textured quads (`ModeTexture`), directional blurred drop shadows (`ModeShadow`), nested per instance clipping (`PushClip` / `PopClip`), automatic GPU buffer growth, and `Destroy(cmd)` cleanup.
 
 #### `webgl/atlas`
 
-The [`webgl/atlas`](webgl/atlas/atlas.go) package rasterizes glyphs and text runs on demand into an offscreen Canvas2D surface using native browser font shaping, shelf packs them into an RGBA8 atlas texture, and emits a single `TexSubImage2DSource` upload via `UploadIfDirty(cmd)` whenever new glyphs are cached (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `ResetIfFull`).
+The [`webgl/atlas`](webgl/atlas/atlas.go) package rasterizes glyphs and text runs on demand into an offscreen Canvas2D surface clipped per cell using native browser font shaping, shelf packs them into an RGBA8 atlas texture, emits a `TexSubImage2DSource` upload via `UploadIfDirty(cmd)` whenever new glyphs are cached (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `ResetIfFull`), and frees resources via `Destroy(gl, cmd)`.
 
 ---
 
@@ -309,9 +309,9 @@ The [`webgl/atlas`](webgl/atlas/atlas.go) package rasterizes glyphs and text run
 
 The [`ui`](ui/tree.go) package builds a zero allocation hybrid retained state and immediate mode layout layer on top of `webgl/quads` and `webgl/atlas`.
 
-* **Reusable arena and fluent builders ([`tree.go`](ui/tree.go))**: `Frame` holds a flat `[]Node` slice reset each rendered frame (`Reset()`). Value type `View` builders (`Div`, `Spacer`, `Text`, `Button`, `Row`, `Col`, `Grow`, `Fill`, `Pad`, `Gap`, `Clip`, `ScrollY`, `Bg`, `HoverBg`, `Border`, `Radius`, `Shadow`, `OnClick`, `OnWheel`, `Child`, `Children`) mutate the arena with zero heap allocations.
-* **Two pass layout and hit testing ([`layout.go`](ui/layout.go))**: `Layout` runs bottom up intrinsic measurement followed by top down placement. `HitTest`, `UpdateHover`, `DispatchClick`, and `DispatchWheel` route pointer events in reverse paint order while respecting `Clip` bounds and `ScrollY`.
-* **Dirty tracked lifecycle ([`app.go`](ui/app.go))**: `NewApp(canvas, renderFn)` wires pointer, wheel, and resize listeners and runs `Step()` inside `dom.StartLoop`. Clean idle frames skip layout, vertex generation, and WebGL2 flush completely.
+* **Reusable arena and fluent builders ([`tree.go`](ui/tree.go))**: `Frame` holds a flat `[]Node` slice cleared and rewound each rendered frame (`Reset()`). Value type `View` builders and widgets (`Div`, `Spacer`, `Text`, `Button`, `TextInput`, `Toggle`, `Slider`, `Row`, `Col`, `Grow`, `Fill`, `Pad`, `Gap`, `Clip`, `ScrollY`, `BindScroll`, `Scrollbar`, `Wrap`, `LineGap`, `FocusKey`, `FocusBorder`, `Bg`, `HoverBg`, `Border`, `Radius`, `Shadow`, `OnClick`, `OnWheel`, `OnDrag`, `OnKey`, `Child`, `Children`) mutate the arena with zero heap allocations.
+* **Two pass layout, focus, and hit testing ([`layout.go`](ui/layout.go))**: `Layout` runs bottom up intrinsic measurement followed by recursive wrapped text sizing and top down Flexbox placement with freeze redistribution and immediate `ScrollY` clamping. `HitTest`, `UpdateHover`, `DispatchClick`, `DispatchWheel`, `StartDrag`, `DispatchDrag`, `CycleFocus`, and `DispatchKey` route pointer, wheel, drag, and keyboard events in reverse paint / tree order while respecting `Clip` bounds and scroll offsets.
+* **Dirty tracked lifecycle ([`app.go`](ui/app.go))**: `NewApp(canvas, renderFn)` wires pointer, window drag, wheel, keyboard (`Tab`, `Shift+Tab`, `Escape`, international character entry), and resize listeners and runs `Step()` inside `dom.StartLoop`. Clean idle frames skip layout, vertex generation, and WebGL2 flush completely, and `Close()` removes listeners and destroys GPU/atlas resources.
 
 ---
 

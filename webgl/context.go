@@ -106,9 +106,9 @@ func (c *Context) UnregisterSource(id CanvasSourceID) {
 }
 
 // CompileProgram synchronously compiles vertex and fragment shaders, links a WebGLProgram, and
-// registers it under a new ProgramID. Temporary shader objects are always deleted before return.
+// registers it under a new ProgramID. Temporary shader objects are detached and deleted before return.
 func (c *Context) CompileProgram(vertSrc, fragSrc string) (ProgramID, error) {
-	if !c.gl.IsValid() {
+	if c == nil || !c.gl.IsValid() {
 		return 0, errors.New("webgl: invalid WebGL2 context")
 	}
 	gl := js.Value(c.gl)
@@ -133,8 +133,16 @@ func (c *Context) CompileProgram(vertSrc, fragSrc string) (ProgramID, error) {
 	gl.Call("attachShader", prog, fs)
 	gl.Call("linkProgram", prog)
 
-	if !gl.Call("getProgramParameter", prog, LINK_STATUS).Bool() {
-		info := gl.Call("getProgramInfoLog", prog).String()
+	linked := gl.Call("getProgramParameter", prog, LINK_STATUS).Truthy()
+	if gl.Get("detachShader").Type() == js.TypeFunction {
+		gl.Call("detachShader", prog, vs)
+		gl.Call("detachShader", prog, fs)
+	}
+	if !linked {
+		info := ""
+		if v := gl.Call("getProgramInfoLog", prog); v.Type() == js.TypeString {
+			info = v.String()
+		}
 		gl.Call("deleteProgram", prog)
 		return 0, errors.New("webgl: program link failed: " + info)
 	}
@@ -152,34 +160,65 @@ func compileShader(gl js.Value, shaderType uint32, src, label string) (js.Value,
 	}
 	gl.Call("shaderSource", sh, src)
 	gl.Call("compileShader", sh)
-	if !gl.Call("getShaderParameter", sh, COMPILE_STATUS).Bool() {
-		info := gl.Call("getShaderInfoLog", sh).String()
+	if !gl.Call("getShaderParameter", sh, COMPILE_STATUS).Truthy() {
+		info := ""
+		if v := gl.Call("getShaderInfoLog", sh); v.Type() == js.TypeString {
+			info = v.String()
+		}
 		gl.Call("deleteShader", sh)
 		return js.Undefined(), errors.New("webgl: " + label + " shader compile failed: " + info)
 	}
 	return sh, nil
 }
 
+// GetUniformBlockIndex queries gl.getUniformBlockIndex(prog, name) synchronously for UniformBlockBinding.
+func (c *Context) GetUniformBlockIndex(prog ProgramID, name string) uint32 {
+	if c == nil || !c.gl.IsValid() || prog == 0 {
+		return INVALID_INDEX
+	}
+	fn := js.Global().Get("godomWebGLGetUniformBlockIndex")
+	if fn.Type() != js.TypeFunction {
+		return INVALID_INDEX
+	}
+	v := fn.Invoke(js.Value(c.gl), uint32(prog), name)
+	if v.Type() != js.TypeNumber {
+		return INVALID_INDEX
+	}
+	return uint32(v.Int())
+}
+
 // GetError queries gl.getError() synchronously.
 func (c *Context) GetError() uint32 {
-	if !c.gl.IsValid() {
+	if c == nil || !c.gl.IsValid() {
 		return INVALID_OPERATION
 	}
-	return uint32(js.Value(c.gl).Call("getError").Int())
+	v := js.Value(c.gl).Call("getError")
+	if v.Type() != js.TypeNumber {
+		return INVALID_OPERATION
+	}
+	return uint32(v.Int())
 }
 
 // CheckFramebufferStatus queries gl.checkFramebufferStatus(target) synchronously.
 func (c *Context) CheckFramebufferStatus(target uint32) uint32 {
-	if !c.gl.IsValid() {
+	if c == nil || !c.gl.IsValid() {
 		return 0
 	}
-	return uint32(js.Value(c.gl).Call("checkFramebufferStatus", target).Int())
+	v := js.Value(c.gl).Call("checkFramebufferStatus", target)
+	if v.Type() != js.TypeNumber {
+		return 0
+	}
+	return uint32(v.Int())
 }
 
 // GetParameterInt queries an integer WebGL parameter synchronously via gl.getParameter(pname).
 func (c *Context) GetParameterInt(pname uint32) int {
-	if !c.gl.IsValid() {
+	if c == nil || !c.gl.IsValid() {
 		return 0
 	}
-	return js.Value(c.gl).Call("getParameter", pname).Int()
+	v := js.Value(c.gl).Call("getParameter", pname)
+	if v.Type() != js.TypeNumber {
+		return 0
+	}
+	return v.Int()
 }

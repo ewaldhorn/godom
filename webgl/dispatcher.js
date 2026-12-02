@@ -18,6 +18,7 @@
         fbos: new Map(),
         rbos: new Map(),
         uniforms: new Map(),
+        programUniforms: new Map(),
         sources: new Map(),
       };
       _states.set(gl, st);
@@ -26,11 +27,31 @@
   }
 
   function typedView(bytes, offset, byteLen, typ) {
+    let elemSize = 1;
+    switch (typ) {
+      case 0x1406:
+      case 0x1405:
+      case 0x1404:
+      case 0x84FA:
+        elemSize = 4;
+        break;
+      case 0x1403:
+      case 0x1402:
+      case 0x140B:
+        elemSize = 2;
+        break;
+    }
+    if (byteLen % elemSize !== 0) {
+      console.warn("godomWebGLFlush: unaligned byteLen", byteLen, "for type", typ);
+      return null;
+    }
     const ab = bytes.slice(offset, offset + byteLen).buffer;
     switch (typ) {
       case 0x1406: return new Float32Array(ab);
-      case 0x1403: return new Uint16Array(ab);
-      case 0x1405: return new Uint32Array(ab);
+      case 0x1403:
+      case 0x140B: return new Uint16Array(ab);
+      case 0x1405:
+      case 0x84FA: return new Uint32Array(ab);
       case 0x1402: return new Int16Array(ab);
       case 0x1404: return new Int32Array(ab);
       case 0x1400: return new Int8Array(ab);
@@ -41,6 +62,18 @@
   globalThis.godomWebGLRegisterProgram = function (gl, id, prog) {
     if (!gl) return;
     getState(gl).programs.set(id, prog);
+  };
+
+  globalThis.godomWebGLGetUniformBlockIndex = function (gl, pid, name) {
+    if (!gl) return 0xFFFFFFFF;
+    const prog = getState(gl).programs.get(pid);
+    if (!prog || typeof gl.getUniformBlockIndex !== "function") return 0xFFFFFFFF;
+    return gl.getUniformBlockIndex(prog, name);
+  };
+
+  globalThis.godomWebGLHasTexture = function (gl, id) {
+    if (!gl) return false;
+    return getState(gl).textures.has(id);
   };
 
   globalThis.godomWebGLRegisterSource = function (gl, id, src) {
@@ -85,11 +118,32 @@
           case 0x08: { const id = u32(); const o = st.fbos.get(id); if (o) { gl.deleteFramebuffer(o); st.fbos.delete(id); } break; }
           case 0x09: st.rbos.set(u32(), gl.createRenderbuffer()); break;
           case 0x0A: { const id = u32(); const o = st.rbos.get(id); if (o) { gl.deleteRenderbuffer(o); st.rbos.delete(id); } break; }
-          case 0x0B: { const id = u32(); const o = st.programs.get(id); if (o) { gl.deleteProgram(o); st.programs.delete(id); } break; }
+          case 0x0B: {
+            const id = u32();
+            const o = st.programs.get(id);
+            if (o) {
+              gl.deleteProgram(o);
+              st.programs.delete(id);
+            }
+            const uids = st.programUniforms.get(id);
+            if (uids) {
+              for (const uid of uids) st.uniforms.delete(uid);
+              st.programUniforms.delete(id);
+            }
+            break;
+          }
           case 0x0C: {
             const uid = u32(), pid = u32(), name = str();
             const prog = st.programs.get(pid);
-            if (prog) st.uniforms.set(uid, gl.getUniformLocation(prog, name));
+            if (prog) {
+              st.uniforms.set(uid, gl.getUniformLocation(prog, name));
+              let uids = st.programUniforms.get(pid);
+              if (!uids) {
+                uids = new Set();
+                st.programUniforms.set(pid, uids);
+              }
+              uids.add(uid);
+            }
             break;
           }
 
@@ -173,9 +227,10 @@
             if (n === 0) {
               gl.texImage2D(target, level, internalFormat, width, height, border, format, typ, null);
             } else if (typ === 0x1401) {
-              gl.texImage2D(target, level, internalFormat, width, height, border, format, typ, bytes, p);
+              gl.texImage2D(target, level, internalFormat, width, height, border, format, typ, bytes.subarray(p, p + n));
             } else {
-              gl.texImage2D(target, level, internalFormat, width, height, border, format, typ, typedView(bytes, p, n, typ));
+              const tv = typedView(bytes, p, n, typ);
+              if (tv) gl.texImage2D(target, level, internalFormat, width, height, border, format, typ, tv);
             }
             p += n;
             break;
@@ -184,9 +239,10 @@
             const target = u32(), level = i32(), xoff = i32(), yoff = i32(), width = i32(), height = i32(), format = u32(), typ = u32(), n = u32();
             if (n > 0) {
               if (typ === 0x1401) {
-                gl.texSubImage2D(target, level, xoff, yoff, width, height, format, typ, bytes, p);
+                gl.texSubImage2D(target, level, xoff, yoff, width, height, format, typ, bytes.subarray(p, p + n));
               } else {
-                gl.texSubImage2D(target, level, xoff, yoff, width, height, format, typ, typedView(bytes, p, n, typ));
+                const tv = typedView(bytes, p, n, typ);
+                if (tv) gl.texSubImage2D(target, level, xoff, yoff, width, height, format, typ, tv);
               }
             }
             p += n;

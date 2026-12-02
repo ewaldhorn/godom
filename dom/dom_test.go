@@ -1,6 +1,7 @@
 package dom
 
 import (
+	"math"
 	"syscall/js"
 	"testing"
 	"time"
@@ -538,5 +539,54 @@ func TestWebGL2AndHiDPIHelpers(t *testing.T) {
 	w2, h2, resized2 := CanvasResizeToDisplaySize(cv)
 	if resized2 || w2 != 600 || h2 != 300 {
 		t.Fatalf("expected second call without size change to return (600, 300, false), got (%d, %d, %v)", w2, h2, resized2)
+	}
+
+	// Test NaN, Infinity, nonpositive, and sub 1.0 DPR handling.
+	js.Global().Set("devicePixelRatio", js.Null())
+	if dpr := DevicePixelRatio(); dpr != 1.0 {
+		t.Errorf("expected null DPR -> 1.0, got %v", dpr)
+	}
+	js.Global().Set("devicePixelRatio", 0)
+	if dpr := DevicePixelRatio(); dpr != 1.0 {
+		t.Errorf("expected 0 DPR -> 1.0, got %v", dpr)
+	}
+	js.Global().Set("devicePixelRatio", math.NaN())
+	if dpr := DevicePixelRatio(); dpr != 1.0 {
+		t.Errorf("expected NaN DPR -> 1.0, got %v", dpr)
+	}
+	js.Global().Set("devicePixelRatio", math.Inf(1))
+	if dpr := DevicePixelRatio(); dpr != 1.0 {
+		t.Errorf("expected +Inf DPR -> 1.0, got %v", dpr)
+	}
+	js.Global().Set("devicePixelRatio", 0.75)
+	if dpr := DevicePixelRatio(); dpr != 0.75 {
+		t.Errorf("expected 0.75 DPR -> 0.75, got %v", dpr)
+	}
+	w3, h3, resized3 := CanvasResizeToDisplaySize(cv)
+	if !resized3 || w3 != 225 || h3 != 113 {
+		t.Fatalf("expected rounded fractional DPR size (225, 113, true), got (%d, %d, %v)", w3, h3, resized3)
+	}
+	if rw, rh, rr := CanvasResizeToDisplaySize(Invalid); rw != 0 || rh != 0 || rr {
+		t.Fatalf("expected (0, 0, false) for Invalid canvas, got (%d, %d, %v)", rw, rh, rr)
+	}
+}
+
+func TestStartLoopStopInsideCallback(t *testing.T) {
+	js.Global().Set("stopRAF", false)
+	defer js.Global().Set("stopRAF", true)
+
+	ticks := 0
+	var stop func()
+	stop = StartLoop(func() {
+		ticks++
+		stop()
+	})
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for ticks == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if ticks != 1 {
+		t.Fatalf("expected StartLoop stopped inside callback to run exactly once, ran %d times", ticks)
 	}
 }
