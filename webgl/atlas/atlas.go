@@ -1,5 +1,5 @@
 // Package atlas rasterizes text runs on an offscreen Canvas2D surface and uploads them to a
-// WebGL2 texture atlas with zero external font shaping dependencies.
+// WebGL2 texture atlas without external font shaping dependencies.
 package atlas
 
 import (

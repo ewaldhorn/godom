@@ -135,7 +135,7 @@ func main() {
 			Bg(cardBg).Border(1.5, panelBorder).Radius(rad).Shadow(3, 6, 12, shadowCol).
 			Children(
 				f.Text("Theme and Corner Radius ("+strconv.Itoa(int(state.CardRadius+0.5))+"px)").Font("600 16px sans-serif").Color(textPrimary),
-				f.Text("Zero allocation fluent builders layout into a flat arena and emit one instanced WebGL2 draw call.").Font("12px sans-serif").Color(textMuted).Wrap(),
+				f.Text("Fluent builders lay out into a reusable flat arena and emit one instanced WebGL2 draw call.").Font("12px sans-serif").Color(textMuted).Wrap(),
 				f.Div().Row().Gap(8).Children(paletteButtons...),
 				f.Slider(&state.CardRadius, 0, 24, accent),
 			)

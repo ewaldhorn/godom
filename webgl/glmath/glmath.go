@@ -1,4 +1,4 @@
-// Package glmath provides zero dependency 32 bit floating point vector and
+// Package glmath provides standalone 32 bit floating point vector and
 // column major matrix math tailored for WebGL2 shaders and 3D scenes.
 package glmath
 

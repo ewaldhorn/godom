@@ -1,4 +1,4 @@
-// Package webgl provides a zero dependency batched WebGL2 command buffer for Go/WASM.
+// Package webgl provides a standalone batched WebGL2 command buffer for Go/WASM.
 package webgl
 
 // Strongly typed WebGL2 resource identifiers. Zero represents null or unbound.

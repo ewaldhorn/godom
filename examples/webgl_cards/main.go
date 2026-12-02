@@ -176,7 +176,7 @@ func main() {
 			BorderWidth:  1.5 * s,
 			CornerRadius: 12 * s,
 		})
-		drawText(renderer, textAtlas, "600 14px sans-serif", "Clipped Scroll Viewport (Zero State Breaks)", pad+16*s, listY+14*s, dpr, textPrimary)
+		drawText(renderer, textAtlas, "600 14px sans-serif", "Clipped Scroll Viewport (Single Draw Call)", pad+16*s, listY+14*s, dpr, textPrimary)
 
 		innerX := pad + 12*s
 		innerY := listY + 42*s

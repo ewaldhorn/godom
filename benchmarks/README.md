@@ -63,7 +63,7 @@ Measured against a noop mock `WebGL2RenderingContext` under Node.js / WebAssembl
 
 ### Practical takeaway
 
-Even against a noop mock context, batching cuts boundary overhead by ~3.6× to ~10.6× with zero heap allocations per frame. In real browsers where WebGL2 performs driver validation and dynamic UI scenes issue many uniform and buffer updates, pairing `webgl.CommandBuffer` with instanced rendering (`webgl/quads`) keeps full frame submissions fast and predictable.
+Even against a noop mock context, batching cuts boundary overhead by ~3.6× to ~10.6× without allocating on the heap per frame. In real browsers where WebGL2 performs driver validation and dynamic UI scenes issue many uniform and buffer updates, pairing `webgl.CommandBuffer` with instanced rendering (`webgl/quads`) keeps full frame submissions fast and predictable.
 
 ---
 

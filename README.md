@@ -231,11 +231,11 @@ func main() {
 | **`html`** | Fluent tag builder for `Div`, `Span`, `Button`, `Input`, `Form`, `Table`, `H1`–`H6`, `Ul`/`Ol`/`Li`, `A`, `Img`, `Br`, `Hr`, and more. Chainable: `.Class()`, `.ID()`, `.Text()`, `.HTML()`, `.Attr()`, `.Child()`, `.OnClick()`, `.OnEvent()`, `.On()`, `.AppendTo()`, `.Build()`. |
 | **`canvas`** | Pixel canvas with a Go-side `[]byte` buffer. Draw with `Line`, `Circle`, `FilledCircle`, `BorderCircle`, `Rectangle`, `FilledRectangle`, `Triangle`, `PutPixel`, `GetPixel`, then commit everything to the browser in one call with `Render()`. Every drawing primitive has a `Colour*` variant that takes a colour inline. |
 | **`canvas_cmd`** | Retained binary Canvas2D command arena (`Buffer`) flushing shapes, gradients, text, and baked offscreen sprites in one WASM to JS crossing (`Flush`). |
-| **`webgl`** | Zero dependency batched WebGL2 command buffer (`Context`, `CommandBuffer`), strongly typed resource handles, synchronous `CompileProgram` error reporting, async image texture loading (`LoadImageTexture`), and an embedded JS dispatcher with a reusable `Uint8Array` transfer buffer. |
-| **`webgl/glmath`** | Zero dependency 32 bit vector (`Vec2`, `Vec3`, `Vec4`) and column major `Mat4` math (`Perspective`, `Ortho`, `Ortho2D`, `LookAt`, transforms) matching `UniformMatrix4fv`. |
+| **`webgl`** | Batched WebGL2 command buffer with no external dependencies (`Context`, `CommandBuffer`), strongly typed resource handles, synchronous `CompileProgram` error reporting, async image texture loading (`LoadImageTexture`), and an embedded JS dispatcher with a reusable `Uint8Array` transfer buffer. |
+| **`webgl/glmath`** | Standalone 32 bit vector (`Vec2`, `Vec3`, `Vec4`) and column major `Mat4` math (`Perspective`, `Ortho`, `Ortho2D`, `LookAt`, transforms) matching `UniformMatrix4fv`. |
 | **`webgl/quads`** | Instanced signed distance field quad renderer (`Renderer`, `QuadInstance`, `Box`) drawing rounded boxes, borders, drop shadows, textured quads, and nested per instance clip stacks in one `DrawElementsInstanced` call. |
 | **`webgl/atlas`** | Canvas2D to WebGL2 glyph atlas (`Atlas`) using native browser font shaping (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `UploadIfDirty`) to keep `.wasm` binaries small. |
-| **`ui`** | Zero allocation immediate mode fluent layout builder (`Frame`, `View`, `App`) with retained Go state dirty tracking, two pass box and Flexbox layout, multiline word wrapping, hit testing, `TextInput`, `Toggle`, `Slider`, `BindScroll`, scrollbars, keyboard focus navigation, and `Close()` teardown. |
+| **`ui`** | Immediate mode fluent layout builder (`Frame`, `View`, `App`) backed by a reusable node arena, retained Go state dirty tracking, two pass box and Flexbox layout, multiline word wrapping, hit testing, `TextInput`, `Toggle`, `Slider`, `BindScroll`, scrollbars, keyboard focus navigation, and `Close()` teardown. |
 | **`colour`** | RGBA struct with presets (`White`, `Black`, `Empty`). `IsEmpty()`, `ConvertToGrayscale()`. Seedable PRNG: `RandomColour()`, `Seed()`. Construct custom colours as `colour.Colour{R: 255, G: 0, B: 0, A: 255}`. |
 | **`sound`** | Audio pre-rendering: `FillClick` generates a triangle-wave click buffer suitable for low-latency browser playback via the Web Audio API. |
 
@@ -320,7 +320,7 @@ npx http-server dist -p 9003
 
 ### `webgl_ui`: Hybrid retained state and immediate mode GPU UI
 
-Demonstrates `ui.App` with retained Go state, dirty tracking (skipping idle frames completely), fluent zero allocation layouts (`Div`, `Button`, `Text`, `Spacer`, `TextInput`, `Toggle`, `Slider`, `BindScroll`), multiline word wrapping, hover and click routing, keyboard focus navigation, theme switching, and scrollbar wheel scrolling.
+Demonstrates `ui.App` with retained Go state, dirty tracking (skipping idle frames completely), reusable fluent layouts (`Div`, `Button`, `Text`, `Spacer`, `TextInput`, `Toggle`, `Slider`, `BindScroll`), multiline word wrapping, hover and click routing, keyboard focus navigation, theme switching, and scrollbar wheel scrolling.
 
 **Build and run:**
 ```bash

@@ -1,4 +1,4 @@
-// Package ui provides a zero allocation immediate mode layout builder backed by a retained
+// Package ui provides an immediate mode layout builder backed by a retained
 // application state loop and batched WebGL2 rendering.
 package ui
 
@@ -402,8 +402,8 @@ func (f *Frame) Slider(value *float32, minVal, maxVal float32, accent [4]float32
 		})
 }
 
-// View is a lightweight value handle into a Frame node arena, supporting zero allocation
-// fluent chaining.
+// View is a lightweight value handle into a Frame node arena, supporting fluent
+// chaining without heap allocations.
 type View struct {
 	f  *Frame
 	id int
