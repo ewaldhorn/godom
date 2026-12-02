@@ -150,3 +150,167 @@ func TestFrameZeroAllocReset(t *testing.T) {
 		t.Fatalf("expected backing node arena cap to stay %d, got %d", origCap, cap(f.nodes))
 	}
 }
+
+func TestMultilineWordWrap(t *testing.T) {
+	f := NewFrame(16)
+	var wrapped View
+	var below View
+
+	f.Div().W(120).Children(
+		func() View {
+			// At 8px per char, "alpha beta gamma delta" = 22*8 = 176px -> wraps across 2+ lines inside 120px.
+			wrapped = f.Text("alpha beta gamma delta").Wrap()
+			return wrapped
+		}(),
+		func() View {
+			below = f.Div().H(20)
+			return below
+		}(),
+	)
+
+	f.Layout(120, 200, 1.0, mockMeasurer{})
+
+	wn := f.NodeAt(wrapped.ID())
+	if wn.LineCount < 2 {
+		t.Fatalf("expected wrapped text to span at least 2 lines, got %d", wn.LineCount)
+	}
+	bn := f.NodeAt(below.ID())
+	if bn.OutY < wn.OutY+wn.OutH {
+		t.Fatalf("expected sibling below wrapped text (OutY=%v) to sit at or below %v", bn.OutY, wn.OutY+wn.OutH)
+	}
+}
+
+func TestKeyboardFocusAndTextInput(t *testing.T) {
+	f := NewFrame(16)
+	val := ""
+	submitted := ""
+
+	var inputA, inputB View
+	f.Div().Size(300, 150).Gap(8).Children(
+		func() View {
+			inputA = f.TextInput("inputA", &val, "Type here", func(s string) {
+				submitted = s
+			})
+			return inputA
+		}(),
+		func() View {
+			second := "B"
+			inputB = f.TextInput("inputB", &second, "Second", nil)
+			return inputB
+		}(),
+	)
+
+	f.Layout(300, 150, 1.0, mockMeasurer{})
+
+	if got := f.FocusTargetAt(20, 10); got != "inputA" {
+		t.Fatalf("expected FocusTargetAt(20, 10) = 'inputA', got %q", got)
+	}
+	f.SetFocusedKey("inputA")
+
+	f.DispatchKey("inputA", "H")
+	f.DispatchKey("inputA", "i")
+	f.DispatchKey("inputA", "!")
+	if val != "Hi!" {
+		t.Fatalf("expected value 'Hi!', got %q", val)
+	}
+	f.DispatchKey("inputA", "Backspace")
+	if val != "Hi" {
+		t.Fatalf("expected value 'Hi' after Backspace, got %q", val)
+	}
+
+	// Test multi byte UTF8 rune deletion.
+	f.DispatchKey("inputA", "é")
+	f.DispatchKey("inputA", "Backspace")
+	if val != "Hi" {
+		t.Fatalf("expected value 'Hi' after Unicode Backspace, got %q", val)
+	}
+
+	f.DispatchKey("inputA", "Enter")
+	if submitted != "Hi" {
+		t.Fatalf("expected submitted 'Hi', got %q", submitted)
+	}
+
+	if next := f.CycleFocus(false); next != "inputB" {
+		t.Fatalf("expected CycleFocus(false) = 'inputB', got %q", next)
+	}
+	f.SetFocusedKey("inputB")
+	if prev := f.CycleFocus(true); prev != "inputA" {
+		t.Fatalf("expected CycleFocus(true) = 'inputA', got %q", prev)
+	}
+	_ = inputB
+}
+
+func TestToggleAndSliderDrag(t *testing.T) {
+	f := NewFrame(32)
+	checked := false
+	sliderVal := float32(10)
+	accent := [4]float32{0.2, 0.7, 0.9, 1}
+
+	var toggleV, sliderV View
+	f.Div().Size(220, 120).Children(
+		func() View {
+			toggleV = f.Toggle("Dense", &checked, accent)
+			return toggleV
+		}(),
+		func() View {
+			sliderV = f.Slider(&sliderVal, 0, 100, accent)
+			return sliderV
+		}(),
+	)
+
+	f.Layout(220, 120, 1.0, mockMeasurer{})
+
+	tn := f.NodeAt(toggleV.ID())
+	if !f.DispatchClick(tn.OutX+10, tn.OutY+10) || !checked {
+		t.Fatalf("expected Toggle click to set checked=true, got %v", checked)
+	}
+
+	sn := f.NodeAt(sliderV.ID())
+	dragID, ok := f.StartDrag(sn.OutX+sn.OutW*0.5, sn.OutY+sn.OutH*0.5)
+	if !ok || sliderVal < 49 || sliderVal > 51 {
+		t.Fatalf("expected midpoint StartDrag to set sliderVal ~50, got ok=%v val=%v", ok, sliderVal)
+	}
+	f.DispatchDrag(dragID, sn.OutX-50, sn.OutY)
+	if sliderVal != 0 {
+		t.Fatalf("expected clamped left drag to set sliderVal=0, got %v", sliderVal)
+	}
+	f.DispatchDrag(dragID, sn.OutX+sn.OutW+50, sn.OutY)
+	if sliderVal != 100 {
+		t.Fatalf("expected clamped right drag to set sliderVal=100, got %v", sliderVal)
+	}
+}
+
+func TestBindScrollClamping(t *testing.T) {
+	f := NewFrame(32)
+	scrollY := float32(0)
+
+	var list View
+	f.Div().Size(200, 100).Children(
+		func() View {
+			list = f.Div().Size(200, 100).BindScroll(&scrollY).Children(
+				f.Div().H(80),
+				f.Div().H(80),
+				f.Div().H(80),
+			)
+			return list
+		}(),
+	)
+
+	f.Layout(200, 100, 1.0, mockMeasurer{})
+	ln := f.NodeAt(list.ID())
+	if ln.contentH != 240 {
+		t.Fatalf("expected contentH=240, got %v", ln.contentH)
+	}
+
+	// Scroll down past bottom (maxScroll = 240 - 100 = 140).
+	f.DispatchWheel(50, 50, 1000)
+	if scrollY != 140 {
+		t.Fatalf("expected scrollY clamped to 140, got %v", scrollY)
+	}
+
+	// Scroll up past top.
+	f.DispatchWheel(50, 50, -1000)
+	if scrollY != 0 {
+		t.Fatalf("expected scrollY clamped to 0, got %v", scrollY)
+	}
+}

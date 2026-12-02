@@ -10,8 +10,8 @@ import (
 	"github.com/ewaldhorn/godom/webgl/quads"
 )
 
-// App coordinates retained application state dirty tracking, pointer routing, two pass layout,
-// and single flush WebGL2 rendering for a canvas element.
+// App coordinates retained application state dirty tracking, pointer and keyboard routing,
+// two pass layout, and single flush WebGL2 rendering for a canvas element.
 type App struct {
 	canvas   dom.Handle
 	gl       *webgl.Context
@@ -24,9 +24,11 @@ type App struct {
 	renderFn   func(*Frame)
 	dirty      bool
 
-	mouseX   float32
-	mouseY   float32
-	hasMouse bool
+	mouseX     float32
+	mouseY     float32
+	hasMouse   bool
+	focusedKey string
+	dragNodeID int
 
 	renderedFrames int
 	lastQuads      int
@@ -36,7 +38,7 @@ type App struct {
 	stopFns []func()
 }
 
-// NewApp initializes a WebGL2 quad renderer, glyph atlas, and DOM pointer listeners for canvas.
+// NewApp initializes a WebGL2 quad renderer, glyph atlas, and DOM input listeners for canvas.
 func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 	glHandle := dom.CanvasGetWebGL2Context(canvas, dom.DefaultWebGLContextOptions())
 	if !glHandle.IsValid() {
@@ -63,7 +65,8 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 		clearColor: [4]float32{0.04, 0.05, 0.09, 1.0},
 		renderFn:   renderFn,
 		dirty:      true,
-		stopFns:    make([]func(), 0, 5),
+		dragNodeID: -1,
+		stopFns:    make([]func(), 0, 7),
 	}
 
 	app.stopFns = append(app.stopFns,
@@ -71,11 +74,14 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 			app.mouseX = float32(e.OffsetX())
 			app.mouseY = float32(e.OffsetY())
 			app.hasMouse = true
-			changed, pointer := app.frame.UpdateHover(app.mouseX, app.mouseY)
-			cursor := "default"
-			if pointer {
-				cursor = "pointer"
+			if app.dragNodeID >= 0 {
+				if app.frame.DispatchDrag(app.dragNodeID, app.mouseX, app.mouseY) {
+					app.MarkDirty()
+				}
+				return
 			}
+			changed, _ := app.frame.UpdateHover(app.mouseX, app.mouseY)
+			cursor := app.frame.CursorAt(app.mouseX, app.mouseY)
 			js.Value(app.canvas).Get("style").Set("cursor", cursor)
 			if changed {
 				app.MarkDirty()
@@ -94,6 +100,16 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 				return
 			}
 			x, y := float32(e.OffsetX()), float32(e.OffsetY())
+			nextFocus := app.frame.FocusTargetAt(x, y)
+			if nextFocus != app.focusedKey {
+				app.focusedKey = nextFocus
+				app.MarkDirty()
+			}
+			if dragID, dragging := app.frame.StartDrag(x, y); dragging {
+				app.dragNodeID = dragID
+				app.MarkDirty()
+				return
+			}
 			if app.frame.DispatchClick(x, y) {
 				app.MarkDirty()
 			}
@@ -104,6 +120,40 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 			if app.frame.DispatchWheel(x, y, deltaY) {
 				e.PreventDefault()
 				app.MarkDirty()
+			}
+		}),
+		dom.Window.On("mouseup", func() {
+			app.dragNodeID = -1
+		}),
+		dom.Window.OnEvent("keydown", func(e dom.Event) {
+			if app.focusedKey == "" {
+				return
+			}
+			raw := e.Raw()
+			if raw.Truthy() && (raw.Get("ctrlKey").Bool() || raw.Get("metaKey").Bool() || raw.Get("altKey").Bool()) {
+				return
+			}
+			key := e.Key()
+			switch key {
+			case "":
+				return
+			case "Escape":
+				app.focusedKey = ""
+				app.MarkDirty()
+			case "Tab":
+				e.PreventDefault()
+				shift := raw.Truthy() && raw.Get("shiftKey").Bool()
+				if next := app.frame.CycleFocus(shift); next != "" {
+					app.focusedKey = next
+					app.MarkDirty()
+				}
+			default:
+				if app.frame.DispatchKey(app.focusedKey, key) {
+					if key == "Backspace" || key == " " || key == "Enter" {
+						e.PreventDefault()
+					}
+					app.MarkDirty()
+				}
 			}
 		}),
 		dom.Window.On("resize", func() {
@@ -123,6 +173,17 @@ func (a *App) SetClearColor(r, g, b, alpha float32) {
 // MarkDirty schedules a layout and WebGL2 render pass on the next animation frame.
 func (a *App) MarkDirty() {
 	a.dirty = true
+}
+
+// FocusedKey returns the FocusKey of the currently focused view, or "".
+func (a *App) FocusedKey() string { return a.focusedKey }
+
+// SetFocusedKey updates keyboard focus programmatically and marks the frame dirty.
+func (a *App) SetFocusedKey(key string) {
+	if key != a.focusedKey {
+		a.focusedKey = key
+		a.MarkDirty()
+	}
 }
 
 // RenderedFrames returns the total number of frames that actually executed layout and GPU draw.
@@ -157,6 +218,7 @@ func (a *App) Step() bool {
 	a.dirty = false
 	a.atlas.ResetIfFull()
 	a.frame.Reset()
+	a.frame.SetFocusedKey(a.focusedKey)
 	a.renderFn(a.frame)
 
 	dpr := dom.DevicePixelRatio()
@@ -169,11 +231,8 @@ func (a *App) Step() bool {
 		a.frame.Layout(cssW, cssH, dpr, atlasMeasurer{a.atlas})
 	}
 	if a.hasMouse {
-		_, pointer := a.frame.UpdateHover(a.mouseX, a.mouseY)
-		cursor := "default"
-		if pointer {
-			cursor = "pointer"
-		}
+		a.frame.UpdateHover(a.mouseX, a.mouseY)
+		cursor := a.frame.CursorAt(a.mouseX, a.mouseY)
 		js.Value(a.canvas).Get("style").Set("cursor", cursor)
 	}
 

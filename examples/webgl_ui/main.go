@@ -10,10 +10,13 @@ import (
 )
 
 type AppState struct {
-	Count     int
-	AccentIdx int
-	ScrollY   float32
-	Items     []string
+	Count      int
+	AccentIdx  int
+	ScrollY    float32
+	DenseRows  bool
+	CardRadius float32
+	DraftItem  string
+	Items      []string
 }
 
 func main() {
@@ -38,7 +41,8 @@ func main() {
 	}
 
 	state := &AppState{
-		Items: make([]string, 0, 32),
+		CardRadius: 12,
+		Items:      make([]string, 0, 32),
 	}
 	for i := range 14 {
 		state.Items = append(state.Items, "Item "+strconv.Itoa(i+1)+": GPU accelerated row inside clipped scroll panel")
@@ -55,10 +59,22 @@ func main() {
 	textPrimary := [4]float32{0.95, 0.97, 1.0, 1.0}
 	textMuted := [4]float32{0.62, 0.70, 0.82, 1.0}
 
+	addDraftItem := func() {
+		if state.DraftItem == "" {
+			n := len(state.Items) + 1
+			state.Items = append(state.Items, "Item "+strconv.Itoa(n)+": Added from button click")
+			return
+		}
+		n := len(state.Items) + 1
+		state.Items = append(state.Items, "Item "+strconv.Itoa(n)+": "+state.DraftItem)
+		state.DraftItem = ""
+	}
+
 	var app *ui.App
 	var err error
 	app, err = ui.NewApp(canvas, func(f *ui.Frame) {
 		accent := quads.ColorFromColour(accentColours[state.AccentIdx])
+		rad := state.CardRadius
 
 		// Build header bar.
 		statsText := "Rendered frames: " + strconv.Itoa(app.RenderedFrames()+1) +
@@ -66,7 +82,7 @@ func main() {
 			" | Last ops: " + strconv.Itoa(app.LastOpCount())
 
 		header := f.Div().Row().AlignCenter().PadXY(18, 14).Gap(12).
-			Bg(panelBg).Border(1.5, panelBorder).Radius(12).Shadow(3, 5, 12, shadowCol).
+			Bg(panelBg).Border(1.5, panelBorder).Radius(rad).Shadow(3, 5, 12, shadowCol).
 			Children(
 				f.Div().Size(12, 28).Bg(accent).Radius(6),
 				f.Div().Gap(2).Children(
@@ -77,12 +93,12 @@ func main() {
 				f.Text("DPR "+strconv.FormatFloat(dom.DevicePixelRatio(), 'f', 1, 64)).Font("600 12px sans-serif").Color(accent),
 			)
 
-		// Build counter and accent picker row.
-		counterCard := f.Div().Grow(1).Pad(16).Gap(12).
-			Bg(cardBg).Border(1.5, accent).Radius(12).Shadow(3, 6, 12, shadowCol).
+		// Build counter and controls row.
+		counterCard := f.Div().Grow(1).Pad(16).Gap(10).
+			Bg(cardBg).Border(1.5, accent).Radius(rad).Shadow(3, 6, 12, shadowCol).
 			Children(
 				f.Text("Counter State: "+strconv.Itoa(state.Count)).Font("600 16px sans-serif").Color(textPrimary),
-				f.Text("Click buttons below to mutate retained Go state and mark the frame dirty.").Font("12px sans-serif").Color(textMuted),
+				f.Text("Click buttons, toggle dense rows, or drag the corner radius slider below.").Font("12px sans-serif").Color(textMuted).Wrap(),
 				f.Div().Row().Gap(8).Children(
 					f.Button("Minus").Bg(btnBg).HoverBg(btnHover).Border(1, panelBorder).OnClick(func() {
 						state.Count--
@@ -94,6 +110,7 @@ func main() {
 						state.Count = 0
 					}),
 				),
+				f.Toggle("Dense list rows", &state.DenseRows, accent),
 			)
 
 		paletteButtons := make([]ui.View, 0, len(accentNames))
@@ -113,17 +130,22 @@ func main() {
 			)
 		}
 
-		accentCard := f.Div().Grow(1).Pad(16).Gap(12).
-			Bg(cardBg).Border(1.5, panelBorder).Radius(12).Shadow(3, 6, 12, shadowCol).
+		accentCard := f.Div().Grow(1).Pad(16).Gap(10).
+			Bg(cardBg).Border(1.5, panelBorder).Radius(rad).Shadow(3, 6, 12, shadowCol).
 			Children(
-				f.Text("Accent Theme: "+accentNames[state.AccentIdx]).Font("600 16px sans-serif").Color(textPrimary),
-				f.Text("Zero allocation fluent builders layout into a flat frame arena.").Font("12px sans-serif").Color(textMuted),
+				f.Text("Theme and Corner Radius ("+strconv.Itoa(int(state.CardRadius+0.5))+"px)").Font("600 16px sans-serif").Color(textPrimary),
+				f.Text("Zero allocation fluent builders layout into a flat arena and emit one instanced WebGL2 draw call.").Font("12px sans-serif").Color(textMuted).Wrap(),
 				f.Div().Row().Gap(8).Children(paletteButtons...),
+				f.Slider(&state.CardRadius, 0, 24, accent),
 			)
 
 		topRow := f.Div().Row().Gap(16).Children(counterCard, accentCard)
 
-		// Build clipped scrolling list panel.
+		// Build clipped scrolling list panel with live TextInput and scrollbar.
+		rowH := float32(38)
+		if state.DenseRows {
+			rowH = 28
+		}
 		rowViews := make([]ui.View, 0, len(state.Items))
 		for i, label := range state.Items {
 			rowBg := rowEven
@@ -131,37 +153,33 @@ func main() {
 				rowBg = rowOdd
 			}
 			rowViews = append(rowViews,
-				f.Div().Row().AlignCenter().H(38).PadXY(12, 6).Gap(10).Bg(rowBg).Radius(6).Children(
-					f.Div().Size(6, 18).Bg(accent).Radius(3),
+				f.Div().Row().AlignCenter().H(rowH).PadXY(12, 4).Gap(10).Bg(rowBg).Radius(6).Children(
+					f.Div().Size(6, rowH*0.48).Bg(accent).Radius(3),
 					f.Text(label).Font("13px sans-serif").Color(textPrimary),
 				),
 			)
 		}
 
-		listViewport := f.Div().Grow(1).Pad(8).Gap(6).Clip().ScrollY(state.ScrollY).
+		listViewport := f.Div().Grow(1).PadTRBL(8, 16, 8, 8).Gap(6).
 			Bg([4]float32{0.05, 0.07, 0.12, 1}).Radius(8).
-			OnWheel(func(deltaY float32) {
-				maxScroll := max(float32(len(state.Items)*44)-180, 0)
-				state.ScrollY = min(max(state.ScrollY+deltaY*0.6, 0), maxScroll)
-			}).
+			BindScroll(&state.ScrollY).
 			Children(rowViews...)
 
 		listPanel := f.Div().Grow(1).Pad(16).Gap(12).
-			Bg(panelBg).Border(1.5, panelBorder).Radius(12).Shadow(3, 6, 12, shadowCol).
+			Bg(panelBg).Border(1.5, panelBorder).Radius(rad).Shadow(3, 6, 12, shadowCol).
 			Children(
 				f.Div().Row().AlignCenter().Gap(10).Children(
-					f.Text("Scrollable Clipped List ("+strconv.Itoa(len(state.Items))+" items)").Font("600 15px sans-serif").Color(textPrimary),
-					f.Spacer(),
-					f.Button("Add Item").Bg(btnBg).HoverBg(btnHover).Border(1, accent).OnClick(func() {
-						n := len(state.Items) + 1
-						state.Items = append(state.Items, "Item "+strconv.Itoa(n)+": Added dynamically from Go click callback")
-					}),
+					f.Text("Scrollable List ("+strconv.Itoa(len(state.Items))+" items)").Font("600 15px sans-serif").Color(textPrimary),
+					f.TextInput("newItemInput", &state.DraftItem, "Type a new item and press Enter...", func(string) {
+						addDraftItem()
+					}).Grow(1).FocusBorder(accent),
+					f.Button("Add Item").Bg(btnBg).HoverBg(btnHover).Border(1, accent).OnClick(addDraftItem),
 				),
 				listViewport,
 			)
 
 		// Root container fills viewport.
-		f.Div().Fill().Pad(20).Gap(16).Children(header, topRow, listPanel)
+		f.Div().Fill().Pad(20).Gap(14).Children(header, topRow, listPanel)
 	})
 	if err != nil {
 		dom.Log("ui.NewApp failed:", err.Error())

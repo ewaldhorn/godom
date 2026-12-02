@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"unicode/utf8"
+
 	"github.com/ewaldhorn/godom/colour"
 	"github.com/ewaldhorn/godom/webgl/quads"
 )
@@ -35,6 +37,12 @@ const (
 	JustifySpaceBetween
 )
 
+type textLine struct {
+	start int
+	end   int
+	width float32
+}
+
 // Node stores layout, style, and interaction state inside a flat Frame arena.
 type Node struct {
 	Parent      int
@@ -61,33 +69,52 @@ type Node struct {
 	PadLeft   float32
 	Gap       float32
 
-	Clip    bool
-	ScrollY float32
+	Clip           bool
+	ScrollY        float32
+	ShowScrollbar  bool
+	ScrollbarTrack [4]float32
+	ScrollbarThumb [4]float32
+	scrollTarget   *float32
 
-	Bg            [4]float32
-	HoverBg       [4]float32
-	Border        [4]float32
-	ShadowColor   [4]float32
-	HasHoverBg    bool
-	BorderWidth   float32
-	Radius        float32
-	ShadowBlur    float32
-	ShadowOffsetX float32
-	ShadowOffsetY float32
+	Bg             [4]float32
+	HoverBg        [4]float32
+	Border         [4]float32
+	FocusBorder    [4]float32
+	ShadowColor    [4]float32
+	HasHoverBg     bool
+	HasFocusBorder bool
+	BorderWidth    float32
+	Radius         float32
+	ShadowBlur     float32
+	ShadowOffsetX  float32
+	ShadowOffsetY  float32
 
-	Text       string
-	Font       string
-	TextColor  [4]float32
-	TextCenter bool
+	Text             string
+	Placeholder      string
+	PlaceholderColor [4]float32
+	Font             string
+	TextColor        [4]float32
+	TextCenter       bool
+	Wrap             bool
+	LineGap          float32
+	FirstLine        int
+	LineCount        int
+	wrapW            float32
+	ShowCaret        bool
+	CaretColor       [4]float32
 
+	FocusKey string
 	ClickIdx int
 	WheelIdx int
+	KeyIdx   int
+	DragIdx  int
 	Hovered  bool
 
 	textW      float32
 	textH      float32
 	intrinsicW float32
 	intrinsicH float32
+	contentH   float32
 
 	OutX float32
 	OutY float32
@@ -98,10 +125,16 @@ type Node struct {
 // Frame is a reusable UI node arena reset on every rendered frame without heap churn.
 type Frame struct {
 	nodes       []Node
+	lines       []textLine
 	root        int
 	clicks      []func()
 	wheels      []func(float32)
+	keys        []func(string)
+	drags       []func(relX, relY float32)
+	focusedKey  string
 	lastHoverID int
+	measurer    TextMeasurer
+	dpr         float64
 }
 
 // NewFrame allocates a reusable Frame arena with an optional initial node capacity.
@@ -112,9 +145,12 @@ func NewFrame(initialCap ...int) *Frame {
 	}
 	return &Frame{
 		nodes:       make([]Node, 0, capNodes),
+		lines:       make([]textLine, 0, 64),
 		root:        -1,
 		clicks:      make([]func(), 0, 32),
 		wheels:      make([]func(float32), 0, 8),
+		keys:        make([]func(string), 0, 8),
+		drags:       make([]func(float32, float32), 0, 8),
 		lastHoverID: -1,
 	}
 }
@@ -122,8 +158,11 @@ func NewFrame(initialCap ...int) *Frame {
 // Reset rewinds the node and callback slices while keeping their allocated capacity.
 func (f *Frame) Reset() {
 	f.nodes = f.nodes[:0]
+	f.lines = f.lines[:0]
 	f.clicks = f.clicks[:0]
 	f.wheels = f.wheels[:0]
+	f.keys = f.keys[:0]
+	f.drags = f.drags[:0]
 	f.root = -1
 	f.lastHoverID = -1
 }
@@ -149,14 +188,28 @@ func (f *Frame) SetRoot(v View) {
 	}
 }
 
+// FocusedKey returns the FocusKey of the currently focused view, or "".
+func (f *Frame) FocusedKey() string { return f.focusedKey }
+
+// SetFocusedKey sets the active FocusKey for keyboard routing and focus styling.
+func (f *Frame) SetFocusedKey(key string) { f.focusedKey = key }
+
+// IsFocused reports whether key matches the currently focused view.
+func (f *Frame) IsFocused(key string) bool {
+	return key != "" && f.focusedKey == key
+}
+
 func (f *Frame) addNode(n Node) View {
 	id := len(f.nodes)
 	n.Parent = -1
 	n.FirstChild = -1
 	n.LastChild = -1
 	n.NextSibling = -1
+	n.FirstLine = -1
 	n.ClickIdx = -1
 	n.WheelIdx = -1
+	n.KeyIdx = -1
+	n.DragIdx = -1
 	f.nodes = append(f.nodes, n)
 	if f.root == -1 {
 		f.root = id
@@ -177,7 +230,7 @@ func (f *Frame) Spacer() View {
 	return f.Div().Grow(1)
 }
 
-// Text creates a leaf view displaying a single line of text.
+// Text creates a leaf view displaying a single line (or wrapped paragraph) of text.
 func (f *Frame) Text(s string) View {
 	return f.addNode(Node{
 		Dir:       DirCol,
@@ -203,6 +256,131 @@ func (f *Frame) Button(label string) View {
 		PadBottom:  8,
 		Radius:     6,
 	})
+}
+
+// TextInput creates a focusable single line text input backed by value.
+func (f *Frame) TextInput(key string, value *string, placeholder string, onSubmit func(string)) View {
+	current := ""
+	if value != nil {
+		current = *value
+	}
+	v := f.addNode(Node{
+		Dir:              DirRow,
+		Align:            AlignCenter,
+		Text:             current,
+		Placeholder:      placeholder,
+		PlaceholderColor: [4]float32{0.48, 0.56, 0.70, 1.0},
+		Font:             "14px sans-serif",
+		TextColor:        [4]float32{0.95, 0.97, 1.0, 1.0},
+		PadLeft:          12,
+		PadRight:         12,
+		PadTop:           8,
+		PadBottom:        8,
+		MinH:             36,
+		Radius:           6,
+		Bg:               [4]float32{0.07, 0.10, 0.17, 1.0},
+		Border:           [4]float32{0.22, 0.29, 0.42, 1.0},
+		FocusBorder:      [4]float32{0.22, 0.74, 0.97, 1.0},
+		HasFocusBorder:   true,
+		BorderWidth:      1.5,
+		FocusKey:         key,
+		ShowCaret:        f.IsFocused(key),
+		CaretColor:       [4]float32{0.95, 0.97, 1.0, 1.0},
+	})
+
+	return v.OnKey(func(k string) {
+		if value == nil {
+			return
+		}
+		switch k {
+		case "Backspace":
+			if len(*value) > 0 {
+				_, size := utf8.DecodeLastRuneInString(*value)
+				*value = (*value)[:len(*value)-size]
+			}
+		case "Enter":
+			if onSubmit != nil {
+				onSubmit(*value)
+			}
+		default:
+			if utf8.RuneCountInString(k) == 1 {
+				*value += k
+			}
+		}
+	})
+}
+
+// Toggle creates a stateful switch control with a label, flipping checked on click.
+func (f *Frame) Toggle(label string, checked *bool, accent [4]float32, onChange ...func(bool)) View {
+	isOn := checked != nil && *checked
+	trackBg := [4]float32{0.20, 0.25, 0.36, 1.0}
+	just := JustifyStart
+	if isOn {
+		trackBg = accent
+		just = JustifyEnd
+	}
+
+	track := f.Div().Row().AlignCenter().Justify(just).Size(40, 22).Pad(3).
+		Bg(trackBg).Radius(11).
+		Child(
+			f.Div().Size(16, 16).Radius(8).Bg([4]float32{0.97, 0.98, 1.0, 1.0}),
+		)
+
+	row := f.Div().Row().AlignCenter().Gap(10).PadXY(4, 4).Radius(6).
+		HoverBg([4]float32{0.16, 0.21, 0.33, 0.65}).
+		Children(
+			track,
+			f.Text(label).Font("14px sans-serif").Color([4]float32{0.90, 0.94, 0.98, 1.0}),
+		)
+
+	return row.OnClick(func() {
+		if checked == nil {
+			return
+		}
+		*checked = !*checked
+		if len(onChange) > 0 && onChange[0] != nil {
+			onChange[0](*checked)
+		}
+	})
+}
+
+// Slider creates an interactive horizontal range slider backed by value in [minVal, maxVal].
+func (f *Frame) Slider(value *float32, minVal, maxVal float32, accent [4]float32, onChange ...func(float32)) View {
+	span := maxVal - minVal
+	frac := float32(0)
+	if value != nil && span > 0 {
+		frac = min(max((*value-minVal)/span, 0), 1)
+	}
+
+	leftSeg := f.Div().H(6).Radius(3).Bg(accent)
+	if frac > 0.001 {
+		leftSeg.Grow(frac)
+	} else {
+		leftSeg.W(0)
+	}
+
+	thumb := f.Div().Size(16, 16).Radius(8).
+		Bg([4]float32{0.96, 0.98, 1.0, 1.0}).
+		Border(2, accent)
+
+	rightSeg := f.Div().H(6).Radius(3).Bg([4]float32{0.20, 0.25, 0.36, 1.0})
+	if 1.0-frac > 0.001 {
+		rightSeg.Grow(1.0 - frac)
+	} else {
+		rightSeg.W(0)
+	}
+
+	return f.Div().Row().AlignCenter().H(24).Children(leftSeg, thumb, rightSeg).
+		OnDrag(func(relX, _ float32) {
+			if value == nil || span <= 0 {
+				return
+			}
+			v := minVal + min(max(relX, 0), 1)*span
+			*value = v
+			if len(onChange) > 0 && onChange[0] != nil {
+				onChange[0](v)
+			}
+		})
 }
 
 // View is a lightweight value handle into a Frame node arena, supporting zero allocation
@@ -410,6 +588,52 @@ func (v View) ScrollY(offset float32) View {
 	return v
 }
 
+// Scrollbar displays a vertical scrollbar thumb when child content overflows a clipped container.
+func (v View) Scrollbar() View {
+	if n := v.node(); n != nil {
+		n.ShowScrollbar = true
+		if n.ScrollbarTrack[3] == 0 {
+			n.ScrollbarTrack = [4]float32{0.08, 0.11, 0.18, 0.75}
+		}
+		if n.ScrollbarThumb[3] == 0 {
+			n.ScrollbarThumb = [4]float32{0.35, 0.44, 0.60, 0.90}
+		}
+	}
+	return v
+}
+
+// ScrollbarColors customizes the scrollbar track and thumb RGBA colors and enables the scrollbar.
+func (v View) ScrollbarColors(track, thumb [4]float32) View {
+	if n := v.node(); n != nil {
+		n.ShowScrollbar = true
+		n.ScrollbarTrack = track
+		n.ScrollbarThumb = thumb
+	}
+	return v
+}
+
+// BindScroll enables clipping, a proportional vertical scrollbar, and automatic wheel scrolling
+// clamped to the container's laid out content height.
+func (v View) BindScroll(scrollY *float32) View {
+	v.Clip().Scrollbar()
+	if scrollY == nil {
+		return v
+	}
+	if n := v.node(); n != nil {
+		n.ScrollY = *scrollY
+		n.scrollTarget = scrollY
+	}
+	return v.OnWheel(func(deltaY float32) {
+		cur := v.node()
+		if cur == nil {
+			return
+		}
+		innerH := max(cur.OutH-cur.PadTop-cur.PadBottom, 0)
+		maxScroll := max(cur.contentH-innerH, 0)
+		*scrollY = min(max(*scrollY+deltaY*0.6, 0), maxScroll)
+	})
+}
+
 // Bg sets the background RGBA color using normalized floats.
 func (v View) Bg(col [4]float32) View {
 	if n := v.node(); n != nil {
@@ -489,6 +713,60 @@ func (v View) TextCenter() View {
 	return v
 }
 
+// Wrap enables word wrapping across multiple lines constrained by the view width.
+func (v View) Wrap() View {
+	if n := v.node(); n != nil {
+		n.Wrap = true
+		if n.LineGap == 0 {
+			n.LineGap = 2
+		}
+	}
+	return v
+}
+
+// LineGap sets extra vertical spacing in CSS pixels between wrapped text lines.
+func (v View) LineGap(px float32) View {
+	if n := v.node(); n != nil {
+		n.LineGap = max(px, 0)
+	}
+	return v
+}
+
+// Placeholder sets placeholder text and color shown when Text is empty.
+func (v View) Placeholder(s string, col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.Placeholder = s
+		n.PlaceholderColor = col
+	}
+	return v
+}
+
+// Caret enables and styles the text cursor when the view holds keyboard focus.
+func (v View) Caret(col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.ShowCaret = true
+		n.CaretColor = col
+	}
+	return v
+}
+
+// FocusKey assigns a persistent focus identifier to this view for keyboard routing.
+func (v View) FocusKey(key string) View {
+	if n := v.node(); n != nil {
+		n.FocusKey = key
+	}
+	return v
+}
+
+// FocusBorder sets the border color displayed when this view holds keyboard focus.
+func (v View) FocusBorder(col [4]float32) View {
+	if n := v.node(); n != nil {
+		n.FocusBorder = col
+		n.HasFocusBorder = true
+	}
+	return v
+}
+
 // OnClick registers a callback invoked when the view is clicked.
 func (v View) OnClick(fn func()) View {
 	if n := v.node(); n != nil && fn != nil {
@@ -503,6 +781,24 @@ func (v View) OnWheel(fn func(deltaY float32)) View {
 	if n := v.node(); n != nil && fn != nil {
 		n.WheelIdx = len(v.f.wheels)
 		v.f.wheels = append(v.f.wheels, fn)
+	}
+	return v
+}
+
+// OnKey registers a callback invoked when a key is pressed while this view holds focus.
+func (v View) OnKey(fn func(key string)) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.KeyIdx = len(v.f.keys)
+		v.f.keys = append(v.f.keys, fn)
+	}
+	return v
+}
+
+// OnDrag registers a pointer drag callback receiving normalized [0, 1] local coordinates.
+func (v View) OnDrag(fn func(relX, relY float32)) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.DragIdx = len(v.f.drags)
+		v.f.drags = append(v.f.drags, fn)
 	}
 	return v
 }
