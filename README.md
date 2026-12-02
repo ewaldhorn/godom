@@ -231,7 +231,8 @@ func main() {
 | **`html`** | Fluent tag builder for `Div`, `Span`, `Button`, `Input`, `Form`, `Table`, `H1`–`H6`, `Ul`/`Ol`/`Li`, `A`, `Img`, `Br`, `Hr`, and more. Chainable: `.Class()`, `.ID()`, `.Text()`, `.HTML()`, `.Attr()`, `.Child()`, `.OnClick()`, `.OnEvent()`, `.On()`, `.AppendTo()`, `.Build()`. |
 | **`canvas`** | Pixel canvas with a Go-side `[]byte` buffer. Draw with `Line`, `Circle`, `FilledCircle`, `BorderCircle`, `Rectangle`, `FilledRectangle`, `Triangle`, `PutPixel`, `GetPixel`, then commit everything to the browser in one call with `Render()`. Every drawing primitive has a `Colour*` variant that takes a colour inline. |
 | **`canvas_cmd`** | Retained binary Canvas2D command arena (`Buffer`) flushing shapes, gradients, text, and baked offscreen sprites in one WASM to JS crossing (`Flush`). |
-| **`webgl`** | Zero dependency batched WebGL2 command buffer (`Context`, `CommandBuffer`), strongly typed resource handles, synchronous `CompileProgram` error reporting, and an embedded JS dispatcher with a reusable `Uint8Array` transfer buffer. |
+| **`webgl`** | Zero dependency batched WebGL2 command buffer (`Context`, `CommandBuffer`), strongly typed resource handles, synchronous `CompileProgram` error reporting, async image texture loading (`LoadImageTexture`), and an embedded JS dispatcher with a reusable `Uint8Array` transfer buffer. |
+| **`webgl/glmath`** | Zero dependency 32 bit vector (`Vec2`, `Vec3`, `Vec4`) and column major `Mat4` math (`Perspective`, `Ortho`, `Ortho2D`, `LookAt`, transforms) matching `UniformMatrix4fv`. |
 | **`webgl/quads`** | Instanced signed distance field quad renderer (`Renderer`, `QuadInstance`, `Box`) drawing rounded boxes, borders, drop shadows, textured quads, and nested per instance clip stacks in one `DrawElementsInstanced` call. |
 | **`webgl/atlas`** | Canvas2D to WebGL2 glyph atlas (`Atlas`) using native browser font shaping (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `UploadIfDirty`) to keep `.wasm` binaries small. |
 | **`ui`** | Zero allocation immediate mode fluent layout builder (`Frame`, `View`, `App`) with retained Go state dirty tracking, two pass box and Flexbox layout, hit testing, and idle frame skipping. |
@@ -325,6 +326,17 @@ Demonstrates `ui.App` with retained Go state, dirty tracking (skipping idle fram
 cd examples/webgl_ui
 chmod +x build.sh && ./build.sh
 npx http-server dist -p 9004
+```
+
+### `webgl_3d`: Instanced 3D cubes with `glmath` and `LoadImageTexture`
+
+Demonstrates `webgl/glmath` perspective projection and `LookAt` camera transforms, `Context.LoadImageTexture` with an offline SVG checkerboard texture, and 27 spinning instanced 3D cubes with depth testing and Lambertian shading in one `Flush` per frame.
+
+**Build and run:**
+```bash
+cd examples/webgl_3d
+chmod +x build.sh && ./build.sh
+npx http-server dist -p 9005
 ```
 
 ---

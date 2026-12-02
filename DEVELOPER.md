@@ -291,6 +291,8 @@ The [`webgl`](webgl/buffer.go) package provides a zero dependency batched WebGL2
 
 * **Strongly typed handles ([`handles.go`](webgl/handles.go))**: `BufferID`, `VertexArrayID`, `ProgramID`, `TextureID`, `FramebufferID`, `RenderbufferID`, `UniformID`, `CanvasSourceID`.
 * **Context & synchronous setup ([`context.go`](webgl/context.go))**: `NewContext(gl dom.Handle)` installs the embedded JS dispatcher automatically (apps with strict CSP headers can also include `webgl/dispatcher.js` via `<script>`). `CompileProgram(vertSrc, fragSrc)` compiles and links shaders synchronously and returns full shader or program info logs on failure. `RegisterSource(src)` registers a DOM canvas, image, or video handle for batched texture uploads.
+* **Async image textures ([`texture.go`](webgl/texture.go))**: `LoadImageTexture(src, opts, onReady)` immediately binds a 1x1 white placeholder texture so draw calls remain valid while the browser `Image` loads, then uploads the decoded image via `RegisterSource` and `TexImage2DSource`, applies `TextureOptions` filtering and wrapping, and optionally generates mipmaps.
+* **3D math ([`webgl/glmath`](webgl/glmath/glmath.go))**: Zero dependency `float32` vectors (`Vec2`, `Vec3`, `Vec4`) and column major `Mat4` transforms, `Perspective`, `Ortho`, `Ortho2D`, and `LookAt` matrices matching `UniformMatrix4fv`.
 * **Command arena ([`buffer.go`](webgl/buffer.go))**: `NewCommandBuffer(capacity ...int)` defaults to 2 MiB (`DefaultCapacity`), short circuits cleanly on overflow, and reuses a persistent JS `Uint8Array` transfer buffer across `Flush(ctx)` calls to eliminate per frame JS allocations.
 
 #### `webgl/quads`
