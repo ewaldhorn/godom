@@ -11,11 +11,12 @@ import (
 	"github.com/ewaldhorn/godom/ui/components"
 )
 
-// RingMeter is an example custom component implementing ui.Component via OnPaint and DrawLine.
+// RingMeter is an example custom component implementing ui.Component via OnPaint, DrawLine, and OnClickAt.
 type RingMeter struct {
-	Label string
-	Value float32 // [0, 1]
-	Size  float32
+	Label    string
+	Value    float32 // [0, 1]
+	Size     float32
+	OnChange func(val float32)
 }
 
 func (m *RingMeter) Render(f *ui.Frame) ui.View {
@@ -26,7 +27,7 @@ func (m *RingMeter) Render(f *ui.Frame) ui.View {
 		sz = 128
 	}
 
-	return f.Div().Size(sz, sz).OnPaint(func(ctx ui.PaintContext) {
+	view := f.Div().Size(sz, sz).OnPaint(func(ctx ui.PaintContext) {
 		cx := ctx.W * 0.5
 		cy := ctx.H * 0.5
 		rad := min(cx, cy) - 10
@@ -64,6 +65,13 @@ func (m *RingMeter) Render(f *ui.Frame) ui.View {
 			ctx.DrawText(th.FontSmall, m.Label, cx-lw*0.5, cy+ph*0.45, th.TextMuted)
 		}
 	})
+	if m.OnChange != nil {
+		view.OnClickAt(func(lx, _ float32) {
+			next := min(max(lx/sz, 0.05), 1.0)
+			m.OnChange(next)
+		})
+	}
+	return view
 }
 
 func main() {
@@ -87,27 +95,27 @@ func main() {
 	scrollY := float32(0)
 
 	var lineChart *components.LineChart
-	lineChart = &components.LineChart{
-		Title:       "Throughput (req/s)",
-		Series:      []float32{42, 58, 51, 74, 89, 83, 108, 121, 114, 136},
-		Labels:      []string{"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"},
-		Height:      210,
-		SelectedIdx: 7,
-		OnSelect: func(idx int) {
-			statusMsg = fmt.Sprintf("Selected throughput sample %s (%0.f req/s)", lineChart.Labels[idx], lineChart.Series[idx])
-		},
+	lineChart = components.NewLineChart(
+		"Throughput (req/s)",
+		[]float32{42, 58, 51, 74, 89, 83, 108, 121, 114, 136},
+		[]string{"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"},
+	)
+	lineChart.Height = 210
+	lineChart.SelectedIdx = 7
+	lineChart.OnSelect = func(idx int) {
+		statusMsg = fmt.Sprintf("Selected throughput sample %s (%0.f req/s)", lineChart.Labels[idx], lineChart.Series[idx])
 	}
 
 	var barChart *components.BarChart
-	barChart = &components.BarChart{
-		Title:       "Latency Buckets (ms)",
-		Values:      []float32{18, 34, 62, 45, 29, 14},
-		Labels:      []string{"5ms", "10ms", "25ms", "50ms", "100ms", "250ms"},
-		Height:      210,
-		SelectedIdx: 2,
-		OnSelect: func(idx int) {
-			statusMsg = fmt.Sprintf("Inspected %s bucket (%0.f requests)", barChart.Labels[idx], barChart.Values[idx])
-		},
+	barChart = components.NewBarChart(
+		"Latency Buckets (ms)",
+		[]float32{18, 34, 62, 45, 29, 14},
+		[]string{"5ms", "10ms", "25ms", "50ms", "100ms", "250ms"},
+	)
+	barChart.Height = 210
+	barChart.SelectedIdx = 2
+	barChart.OnSelect = func(idx int) {
+		statusMsg = fmt.Sprintf("Inspected %s bucket (%0.f requests)", barChart.Labels[idx], barChart.Values[idx])
 	}
 
 	var regionSelect *components.Select
@@ -134,6 +142,10 @@ func main() {
 		Label: "GPU Load",
 		Value: loadFactor,
 		Size:  128,
+		OnChange: func(v float32) {
+			loadFactor = v
+			statusMsg = fmt.Sprintf("Adjusted GPU Load meter to %d%%", int(v*100+0.5))
+		},
 	}
 
 	var app *ui.App
@@ -152,7 +164,6 @@ func main() {
 			Children(
 				f.Text("Godom UI Components").Font("700 18px sans-serif").Color(th.Text),
 				components.Badge(f, "WebGL2", th.Accent),
-				components.Badge(f, statusMsg, th.Success),
 				f.Spacer(),
 				components.Tabs(f, []string{"Overview", "Controls"}, &activeTab),
 				components.Button(f, themeBtnLabel, components.VariantSecondary, func() {
@@ -166,6 +177,13 @@ func main() {
 				components.Button(f, "Inspect", components.VariantPrimary, func() {
 					modal.Open = true
 				}),
+			)
+
+		statusBar := f.Div().Row().AlignCenter().PadXY(14, 7).Gap(10).
+			Bg(th.Surface).Border(1, th.Border).Radius(max(th.Radius-2, 4)).
+			Children(
+				components.Badge(f, "Status", th.Success),
+				f.Text(statusMsg).Font(th.FontSmall).Color(th.TextMuted),
 			)
 
 		var body ui.View
@@ -249,7 +267,7 @@ func main() {
 			),
 		)
 
-		f.Div().Fill().Pad(18).Gap(14).Children(header, body)
+		f.Div().Fill().Pad(18).Gap(12).Children(header, statusBar, body)
 	})
 	if err != nil {
 		dom.Log("ui.NewApp failed:", err.Error())

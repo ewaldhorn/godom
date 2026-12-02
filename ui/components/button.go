@@ -58,6 +58,9 @@ func Button(f *ui.Frame, label string, variant ButtonVariant, onClick func()) ui
 // Badge creates a compact status pill tinted around accent.
 func Badge(f *ui.Frame, label string, accent [4]float32) ui.View {
 	th := f.Theme()
+	if accent[3] == 0 {
+		accent = th.Accent
+	}
 	bg := [4]float32{accent[0], accent[1], accent[2], 0.16}
 	return f.Div().Row().AlignCenter().PadXY(8, 3).Radius(999).
 		Bg(bg).Border(1, [4]float32{accent[0], accent[1], accent[2], 0.5}).

@@ -737,4 +737,33 @@ func TestThemeComponentPaintOverlayAndPointerEvents(t *testing.T) {
 	if !painted || renderer.Count() < 4 {
 		t.Fatalf("expected OnPaint callback to run and emit quads, painted=%v count=%d", painted, renderer.Count())
 	}
+
+	// Overlay created BEFORE main root (including children inside overlay) must not hijack f.root,
+	// ClampToViewport must keep it inside viewport bounds, and CycleFocus must reach overlay inputs.
+	fPre := NewFrame(32)
+	var preOverlay, overlayInput View
+	val := ""
+	preOverlay = fPre.Overlay(
+		fPre.Div().Pos(380, 290).ClampToViewport().Size(100, 80).Children(
+			func() View {
+				overlayInput = fPre.TextInput("ovIn", &val, "", nil).Size(80, 32)
+				return overlayInput
+			}(),
+		),
+	)
+	mainRoot := fPre.Div().Fill().Child(fPre.Text("Main UI"))
+	if fPre.Root() != mainRoot.ID() {
+		t.Fatalf("expected mainRoot (%d) to stay Frame.Root, got %d", mainRoot.ID(), fPre.Root())
+	}
+	fPre.Layout(400, 300, 1.0, atlasMeasurer{textAtlas})
+	on := fPre.NodeAt(preOverlay.ID())
+	if on.OutX != 296 || on.OutY != 216 {
+		t.Fatalf("expected ClampToViewport to place overlay at (296, 216), got (%v, %v)", on.OutX, on.OutY)
+	}
+	if next := fPre.CycleFocus(false); next != "ovIn" {
+		t.Fatalf("expected CycleFocus to reach overlay input 'ovIn', got %q", next)
+	}
+	if !fPre.DispatchKey("ovIn", "Z") || val != "Z" {
+		t.Fatalf("expected DispatchKey to reach overlay input, val=%q", val)
+	}
 }

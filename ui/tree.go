@@ -105,8 +105,9 @@ type Node struct {
 	ShowCaret        bool
 	CaretColor       [4]float32
 
-	HasPos     bool
-	PosX, PosY float32
+	HasPos        bool
+	ClampViewport bool
+	PosX, PosY    float32
 
 	FocusKey   string
 	ClickIdx   int
@@ -231,8 +232,11 @@ func (f *Frame) Overlay(v View) View {
 	if v.f != f || v.id < 0 || v.id >= len(f.nodes) {
 		return v
 	}
-	if f.root == v.id {
-		f.root = -1
+	for cur := f.root; cur != -1; cur = f.nodes[cur].Parent {
+		if cur == v.id {
+			f.root = -1
+			break
+		}
 	}
 	f.overlays = append(f.overlays, v.id)
 	return v
@@ -891,6 +895,14 @@ func (v View) Pos(x, y float32) View {
 		n.HasPos = true
 		n.PosX = x
 		n.PosY = y
+	}
+	return v
+}
+
+// ClampToViewport keeps a positioned Overlay root within the viewport bounds with a small margin.
+func (v View) ClampToViewport() View {
+	if n := v.node(); n != nil {
+		n.ClampViewport = true
 	}
 	return v
 }

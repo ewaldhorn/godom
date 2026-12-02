@@ -320,8 +320,59 @@ The [`ui`](ui/tree.go) package builds a hybrid retained state and immediate mode
 The [`ui/components`](ui/components/button.go) package provides standard themed widgets built exclusively on public `ui` APIs (so custom user components enjoy identical capabilities):
 
 * **Display & actions ([`button.go`](ui/components/button.go), [`card.go`](ui/components/card.go))**: `Button` (`VariantPrimary`, `VariantSecondary`, `VariantGhost`, `VariantDanger`), `Badge`, `Divider`, `Card`, `StatCard`, and `ProgressBar`.
-* **Forms & overlays ([`controls.go`](ui/components/controls.go))**: `Checkbox`, `InputField`, `Tabs`, `Select` (dropdown menu via `Overlay`), and `Modal` (centered dialog over dimmed backdrop).
-* **Interactive charts ([`chart.go`](ui/components/chart.go))**: `LineChart` and `BarChart` rendered via `OnPaint` and `ModeLine` strokes with hover crosshairs, click selection, and inline value readouts.
+* **Forms & overlays ([`controls.go`](ui/components/controls.go))**: `Checkbox`, `InputField`, `Tabs`, `Select` (dropdown menu via `Overlay` + `ClampToViewport`), and `Modal` (centered dialog over dimmed backdrop).
+* **Interactive charts ([`chart.go`](ui/components/chart.go))**: `LineChart` and `BarChart` (`NewLineChart`, `NewBarChart`) rendered via `OnPaint` and `ModeLine` strokes with hover crosshairs, click selection, and inline value readouts.
+
+#### Authoring Custom UI Components & Best Practices
+
+Any plain Go function returning `ui.View` (stateless component) or Go struct implementing `ui.Component` (`Render(f *ui.Frame) ui.View`, stateful component) integrates seamlessly with layout, clipping, theming, overlays, and single flush WebGL2 rendering.
+
+**Stateless function component:**
+```go
+func PillButton(f *ui.Frame, label string, onClick func()) ui.View {
+    th := f.Theme()
+    return f.Button(label).
+        Font(th.FontBold).
+        Color(th.OnAccent).
+        Bg(th.Accent).HoverBg(th.AccentHover).
+        Radius(999).
+        OnClick(onClick)
+}
+```
+
+**Stateful component with custom GPU drawing (`OnPaint`) and local input (`OnClickAt`):**
+```go
+type SparkMeter struct {
+    Value    float32
+    OnChange func(float32)
+}
+
+func (m *SparkMeter) Render(f *ui.Frame) ui.View {
+    th := f.Theme()
+    v := f.Div().Size(140, 28).Radius(th.Radius).Bg(th.SurfaceAlt).
+        OnPaint(func(ctx ui.PaintContext) {
+            ctx.DrawLine(8, ctx.H*0.5, ctx.W-8, ctx.H*0.5, 4, th.Border)
+            ctx.DrawLine(8, ctx.H*0.5, 8+(ctx.W-16)*m.Value, ctx.H*0.5, 4, th.Accent)
+        })
+    if m.OnChange != nil {
+        v.OnClickAt(func(lx, _ float32) {
+            if n := f.NodeAt(v.ID()); n != nil && n.OutW > 16 {
+                m.OnChange(min(max((lx-8)/(n.OutW-16), 0), 1))
+            }
+        })
+    }
+    return v
+}
+```
+
+**Best practices:**
+* **Keep state in your own Go structs**: Store persistent values (`Select`, `LineChart`, `Modal`, form state) outside `renderFn` and mutate them in callbacks (`OnClick`, `OnClickAt`, `OnKey`); `App.Step()` skips idle frames automatically until an input event or `MarkDirty()` triggers a rebuild.
+* **Read styles from `f.Theme()`**: Default colors, border radii, and fonts to `f.Theme()` tokens (`Surface`, `Border`, `Text`, `Accent`, `FontBody`) so custom widgets switch cleanly between `DarkTheme()` and `LightTheme()` via `app.SetTheme(...)`.
+* **Read post layout bounds inside event handlers via `f.NodeAt(view.ID())`**: Event handlers fire on the already laid out `Frame`. Look up `n.OutW` and `n.OutH` via `f.NodeAt(view.ID())` instead of caching widths only during `OnPaint`, so clicks on frame 1 or after window resizes use exact bounds.
+* **Keep overlays clean and viewport safe**: Use `f.Overlay(v)` for dropdowns, tooltips, and dialogs so they escape parent `.Clip()` containers, combine `.Pos(x, y).ClampToViewport()` for anchored menus, and return `ui.View{}` from overlay only components (such as `Modal.Render`) so they never allocate stray nodes in layout containers.
+* **Use `PaintContext` local coordinates and `ModeLine` strokes**: Draw shapes inside `.OnPaint` using local coordinates relative to `(ctx.X, ctx.Y)`. `DrawLine` and `DrawCircle` render inside the exact same instanced draw call as boxes and text.
+* **Assign unique, stable `FocusKey` strings and call `app.Close()` on teardown**: Stable `FocusKey` values preserve focus and pointer dragging across UI rebuilds; calling `app.Close()` removes DOM listeners and frees GPU/atlas resources cleanly.
+* **Test components without a browser**: Because `ui.Frame.Layout`, `UpdateHover`, `DispatchClick`, `DispatchKey`, and `CycleFocus` run purely on the arena, unit test custom components directly in Go with a simple `TextMeasurer` mock.
 
 ---
 

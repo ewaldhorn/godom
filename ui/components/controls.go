@@ -131,11 +131,13 @@ func (s *Select) Render(f *ui.Frame) ui.View {
 		borderCol = th.FocusBorder
 	}
 
-	trigger := f.Div().Row().AlignCenter().Justify(ui.JustifySpaceBetween).
+	var trigger ui.View
+	trigger = f.Div().Row().AlignCenter().Justify(ui.JustifySpaceBetween).
 		PadXY(12, 8).Gap(10).MinH(36).
 		Bg(th.SurfaceAlt).HoverBg(th.SurfaceHover).
 		Border(1.5, borderCol).Radius(max(th.Radius-2, 4)).
 		FocusKey(s.Key).
+		FocusBorder(th.FocusBorder).
 		Children(
 			f.Text(curText).Font(th.FontBody).Color(th.Text),
 			f.Div().Size(12, 12).OnPaint(func(ctx ui.PaintContext) {
@@ -155,7 +157,27 @@ func (s *Select) Render(f *ui.Frame) ui.View {
 			s.anchorH = ctx.H
 		}).
 		OnClick(func() {
+			if n := f.NodeAt(trigger.ID()); n != nil && n.OutW > 0 {
+				s.anchorX = n.OutX
+				s.anchorY = n.OutY
+				s.anchorW = n.OutW
+				s.anchorH = n.OutH
+			}
 			s.Open = !s.Open
+		}).
+		OnKey(func(key string) {
+			switch key {
+			case "Enter", " ":
+				if n := f.NodeAt(trigger.ID()); n != nil && n.OutW > 0 {
+					s.anchorX = n.OutX
+					s.anchorY = n.OutY
+					s.anchorW = n.OutW
+					s.anchorH = n.OutH
+				}
+				s.Open = !s.Open
+			case "Escape":
+				s.Open = false
+			}
 		})
 
 	if s.Width > 0 {
@@ -175,7 +197,7 @@ func (s *Select) Render(f *ui.Frame) ui.View {
 		menuX := s.anchorX
 		menuY := s.anchorY + max(s.anchorH, 36) + 4
 
-		menu := f.Div().Pos(menuX, menuY).W(menuW).Pad(4).Gap(2).
+		menu := f.Div().Pos(menuX, menuY).ClampToViewport().W(menuW).Pad(4).Gap(2).
 			Bg(th.Surface).Border(1.5, th.FocusBorder).Radius(th.Radius).
 			Shadow(0, 8, 18, th.Shadow)
 
@@ -220,10 +242,10 @@ type Modal struct {
 	OnClose func()
 }
 
-// Render mounts the modal overlay when m.Open is true and returns an empty placeholder View for layout slots.
+// Render mounts the modal overlay when m.Open is true and returns an empty View.
 func (m *Modal) Render(f *ui.Frame, body ...ui.View) ui.View {
 	if !m.Open {
-		return f.Div()
+		return ui.View{}
 	}
 	th := f.Theme()
 	dialogW := m.Width
@@ -257,5 +279,5 @@ func (m *Modal) Render(f *ui.Frame, body ...ui.View) ui.View {
 		Child(dialog)
 
 	f.Overlay(backdrop)
-	return f.Div()
+	return ui.View{}
 }

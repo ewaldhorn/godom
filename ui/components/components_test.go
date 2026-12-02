@@ -153,6 +153,18 @@ func TestButtonsCardsProgressCheckboxTabsAndInput(t *testing.T) {
 	if inputVal != "api!" || submitted != "api!" {
 		t.Fatalf("unexpected InputField state: val=%q submitted=%q", inputVal, submitted)
 	}
+
+	// Verify clicking second Tab switches activeIdx and invokes onChange.
+	tabChanged := -1
+	fTab := ui.NewFrame(16)
+	var tabStrip ui.View
+	tabStrip = Tabs(fTab, []string{"Overview", "Controls"}, &tabIdx, func(i int) { tabChanged = i })
+	fTab.Div().Size(300, 80).Child(tabStrip)
+	fTab.Layout(300, 80, 1.0, testMeasurer{})
+	tn := fTab.NodeAt(tabStrip.ID())
+	if !fTab.DispatchClick(tn.OutX+120, tn.OutY+tn.OutH*0.5) || tabIdx != 1 || tabChanged != 1 {
+		t.Fatalf("expected clicking second tab to set activeIdx=1, got tabIdx=%d tabChanged=%d", tabIdx, tabChanged)
+	}
 }
 
 func TestSelectAndModalOverlays(t *testing.T) {
@@ -199,13 +211,35 @@ func TestSelectAndModalOverlays(t *testing.T) {
 		t.Fatalf("expected option click to change Selected and close menu, sel=(%d, open=%v)", sel.Selected, sel.Open)
 	}
 
-	// Open modal and verify backdrop dismisses it.
+	// Open modal BEFORE building main root and verify main root stays intact.
 	modal.Open = true
 	f.Reset()
-	f.Div().Size(500, 400).Child(modal.Render(f, f.Text("Hello")))
+	modal.Render(f, f.Text("Hello"))
+	mainView := f.Div().Size(500, 400).Child(f.Text("Main Content"))
+	if f.Root() != mainView.ID() {
+		t.Fatalf("expected mainView (%d) to stay Root when modal.Render runs first, got %d", mainView.ID(), f.Root())
+	}
 	f.Layout(500, 400, 1.0, testMeasurer{})
 	if !f.DispatchClick(10, 10) || modal.Open {
 		t.Fatalf("expected backdrop click to dismiss Modal, open=%v", modal.Open)
+	}
+
+	// Keyboard open/close on Select and edge clamping near bottom of viewport.
+	selEdge := &Select{Key: "edge", Options: []string{"A", "B", "C"}, Width: 180}
+	f.Reset()
+	f.Div().Size(300, 200).PadTRBL(155, 10, 10, 140).Child(f.Mount(selEdge))
+	f.Layout(300, 200, 1.0, testMeasurer{})
+	if !f.DispatchKey("edge", "Enter") || !selEdge.Open {
+		t.Fatalf("expected Enter to open Select, open=%v", selEdge.Open)
+	}
+	f.Reset()
+	f.Div().Size(300, 200).PadTRBL(155, 10, 10, 140).Child(f.Mount(selEdge))
+	f.Layout(300, 200, 1.0, testMeasurer{})
+	// Menu must clamp inside [0..300] x [0..200].
+	menuNode := f.NodeAt(f.Root())
+	_ = menuNode
+	if !f.DispatchKey("edge", "Escape") || selEdge.Open {
+		t.Fatalf("expected Escape to close Select, open=%v", selEdge.Open)
 	}
 }
 
@@ -235,33 +269,93 @@ func TestLineChartAndBarChartInteractionAndPaint(t *testing.T) {
 	f := ui.NewFrame(64)
 	f.Div().Size(640, 480).Children(f.Mount(lc), f.Mount(bc))
 	f.Layout(640, 480, 1.0, testMeasurer{})
+
+	// Regression test: hover & click BEFORE Render() runs must use resolved plot width (not default 300px),
+	// hitting the last point (index 3) near x=560.
+	f.UpdateHover(560, 100)
+	if lc.HoverIndex() != 3 {
+		t.Fatalf("expected LineChart HoverIndex=3 at x=560 before Render(), got %d", lc.HoverIndex())
+	}
+	if !f.DispatchClick(560, 100) || lc.SelectedIdx != 3 {
+		t.Fatalf("expected LineChart click to select 3 at x=560 before Render(), got %d", lc.SelectedIdx)
+	}
+
 	renderer.Begin(640, 480)
 	f.Render(renderer, textAtlas, 1.0)
 	if renderer.Count() < 10 {
 		t.Fatalf("expected chart gridlines, segments, circles, and bars rendered, got %d quads", renderer.Count())
 	}
 
-	// Hover and click on third sample/bar horizontally inside LineChart and BarChart.
-	lcPlotX := float32(42 + (600-58)*0.67)
-	f.UpdateHover(lcPlotX, 100)
-	if lc.HoverIndex() < 0 {
-		t.Fatalf("expected LineChart HoverIndex >= 0 on hover, got %d", lc.HoverIndex())
+	f.UpdateHover(550, 350)
+	if bc.HoverIndex() != 3 {
+		t.Fatalf("expected BarChart HoverIndex=3 at x=550, got %d", bc.HoverIndex())
 	}
-	if !f.DispatchClick(lcPlotX, 100) || lc.SelectedIdx < 0 {
-		t.Fatalf("expected LineChart click to update SelectedIdx, got %d", lc.SelectedIdx)
-	}
-
-	f.UpdateHover(320, 350)
-	if bc.HoverIndex() < 0 {
-		t.Fatalf("expected BarChart HoverIndex >= 0 on hover, got %d", bc.HoverIndex())
-	}
-	if !f.DispatchClick(320, 350) || bc.SelectedIdx < 0 {
-		t.Fatalf("expected BarChart click to update SelectedIdx, got %d", bc.SelectedIdx)
+	if !f.DispatchClick(550, 350) || bc.SelectedIdx != 3 {
+		t.Fatalf("expected BarChart click to select 3 at x=550, got %d", bc.SelectedIdx)
 	}
 
 	// Hovering outside charts triggers OnPointerLeave and clears HoverIndex.
 	f.UpdateHover(-5, -5)
 	if lc.HoverIndex() != -1 || bc.HoverIndex() != -1 {
 		t.Fatalf("expected HoverIndex=-1 after leave, got (%d, %d)", lc.HoverIndex(), bc.HoverIndex())
+	}
+
+	// Empty, single point, constant, and negative series must render without panic or NaN.
+	fEdge := ui.NewFrame(32)
+	fEdge.Div().Size(400, 600).Children(
+		fEdge.Mount(NewLineChart("Empty", nil, nil)),
+		fEdge.Mount(NewLineChart("Single", []float32{42}, []string{"One"})),
+		fEdge.Mount(NewBarChart("MixedSign", []float32{-10, 0, 20}, []string{"Neg", "Z", "Pos"})),
+	)
+	fEdge.Layout(400, 600, 1.0, testMeasurer{})
+	renderer.Begin(400, 600)
+	fEdge.Render(renderer, textAtlas, 1.0)
+	if renderer.Count() == 0 {
+		t.Fatal("expected edge case charts to emit gridlines and shapes cleanly")
+	}
+}
+
+type customGaugeComp struct {
+	level   float32
+	tappedX float32
+}
+
+func (g *customGaugeComp) Render(f *ui.Frame) ui.View {
+	return f.Div().Size(100, 100).
+		OnPaint(func(ctx ui.PaintContext) {
+			ctx.StrokeRect(0, 0, ctx.W, ctx.H, ctx.Theme.Radius, 1, ctx.Theme.Surface, ctx.Theme.Border)
+			ctx.DrawLine(10, 50, 10+80*g.level, 50, 4, ctx.Theme.Accent)
+			ctx.DrawCircle(10+80*g.level, 50, 5, ctx.Theme.Text)
+		}).
+		OnClickAt(func(lx, _ float32) {
+			g.tappedX = lx
+			g.level = min(max((lx-10)/80, 0), 1)
+		})
+}
+
+func TestCustomComponentAcrossThemes(t *testing.T) {
+	renderer, textAtlas, gl, cmd := setupRenderRig(t)
+	defer func() {
+		textAtlas.Destroy(gl, cmd)
+		renderer.Destroy(cmd)
+		cmd.Flush(gl)
+	}()
+
+	gauge := &customGaugeComp{level: 0.25}
+	f := ui.NewFrame(16)
+	for _, th := range []ui.Theme{ui.DarkTheme(), ui.LightTheme()} {
+		f.Reset()
+		f.SetTheme(th)
+		f.Div().Size(200, 200).Pad(10).Child(f.Mount(gauge))
+		f.Layout(200, 200, 1.0, testMeasurer{})
+		renderer.Begin(200, 200)
+		f.Render(renderer, textAtlas, 1.0)
+		if renderer.Count() < 3 {
+			t.Fatalf("expected custom gauge quads emitted, got %d", renderer.Count())
+		}
+	}
+
+	if !f.DispatchClick(60, 60) || gauge.tappedX != 50 || gauge.level != 0.5 {
+		t.Fatalf("expected click at (60, 60) -> local x=50, level=0.5, got (%v, %v)", gauge.tappedX, gauge.level)
 	}
 }

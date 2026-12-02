@@ -236,7 +236,7 @@ func main() {
 | **`webgl/quads`** | Instanced signed distance field quad renderer (`Renderer`, `QuadInstance`, `Box`) drawing rounded boxes, borders, drop shadows, textured quads, anti aliased capsule lines (`AddLine`), circles (`AddCircle`), and nested per instance clip stacks in one `DrawElementsInstanced` call. |
 | **`webgl/atlas`** | Canvas2D to WebGL2 glyph atlas (`Atlas`) using native browser font shaping (`EnsureGlyph`, `MeasureTextRun`, `EnsureText`, `UploadIfDirty`) to keep `.wasm` binaries small. |
 | **`ui`** | Immediate mode fluent layout builder (`Frame`, `View`, `App`, `Component`) backed by a reusable node arena, retained Go state dirty tracking, `Theme` presets (`DarkTheme`, `LightTheme`), `OnPaint`, `Overlay`, local pointer callbacks, two pass Flexbox layout, multiline word wrapping, hit testing, keyboard focus navigation, and `Close()` teardown. |
-| **`ui/components`** | Reusable component library built on `ui` (`Button`, `Badge`, `Divider`, `Card`, `StatCard`, `ProgressBar`, `Checkbox`, `InputField`, `Tabs`, `Select`, `Modal`, `LineChart`, `BarChart`). |
+| **`ui/components`** | Reusable component library built on `ui` (`Button`, `Badge`, `Divider`, `Card`, `StatCard`, `ProgressBar`, `Checkbox`, `InputField`, `Tabs`, `Select`, `Modal`, `LineChart`, `BarChart`). See [`DEVELOPER.md`](DEVELOPER.md#9-uicomponents) for custom component authoring and best practices. |
 | **`colour`** | RGBA struct with presets (`White`, `Black`, `Empty`). `IsEmpty()`, `ConvertToGrayscale()`. Seedable PRNG: `RandomColour()`, `Seed()`. Construct custom colours as `colour.Colour{R: 255, G: 0, B: 0, A: 255}`. |
 | **`sound`** | Audio pre-rendering: `FillClick` generates a triangle-wave click buffer suitable for low-latency browser playback via the Web Audio API. |
 
@@ -374,6 +374,6 @@ See [`benchmarks/README.md`](benchmarks/README.md) for the results and what they
 
 | Document | What's in it |
 |---|---|
-| [`DEVELOPER.md`](DEVELOPER.md) | Full API reference, package internals, testing & benchmark workflow for contributors |
+| [`DEVELOPER.md`](DEVELOPER.md) | Full API reference, package internals, custom UI component best practices, testing & benchmark workflow for contributors |
 | [`benchmarks/README.md`](benchmarks/README.md) | Performance results and practical guidance for library users |
 | [`examples/`](examples/) | Self-contained runnable example projects |

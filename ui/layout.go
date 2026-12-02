@@ -54,7 +54,12 @@ func (f *Frame) Layout(rootW, rootH float32, dpr float64, measurer TextMeasurer)
 				oh = h
 			}
 			oh = clampDim(oh, on.MinH, on.MaxH)
-			f.place(oid, on.PosX, on.PosY, ow, oh)
+			px, py := on.PosX, on.PosY
+			if on.ClampViewport {
+				px = min(max(px, 4), max(w-ow-4, 4))
+				py = min(max(py, 4), max(h-oh-4, 4))
+			}
+			f.place(oid, px, py, ow, oh)
 		} else {
 			f.place(oid, 0, 0, w, h)
 		}

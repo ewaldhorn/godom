@@ -19,8 +19,13 @@ func seriesRange(vals []float32, zeroFloor bool) (minV, maxV float32) {
 			maxV = v
 		}
 	}
-	if zeroFloor && minV > 0 {
-		minV = 0
+	if zeroFloor {
+		if minV > 0 {
+			minV = 0
+		}
+		if maxV < 0 {
+			maxV = 0
+		}
 	}
 	if maxV-minV < 1e-4 {
 		maxV = minV + 1
@@ -52,6 +57,18 @@ type LineChart struct {
 
 	hoverActive bool
 	hoverIdx    int
+	lastW       float32
+	lastH       float32
+}
+
+// NewLineChart constructs a LineChart with no initial selection (SelectedIdx = -1).
+func NewLineChart(title string, series []float32, labels []string) *LineChart {
+	return &LineChart{
+		Title:       title,
+		Series:      series,
+		Labels:      labels,
+		SelectedIdx: -1,
+	}
 }
 
 // HoverIndex returns the currently hovered data index, or -1 if no point is hovered.
@@ -68,6 +85,16 @@ func (c *LineChart) plotArea(w, h float32) (px, py, pw, ph float32) {
 	pw = max(w-px-16, 1)
 	ph = max(h-py-28, 1)
 	return px, py, pw, ph
+}
+
+func (c *LineChart) resolvedSize(f *ui.Frame, plotID int, fallbackH float32) (w, h float32) {
+	if n := f.NodeAt(plotID); n != nil && n.OutW > 0 && n.OutH > 0 {
+		return n.OutW, n.OutH
+	}
+	if c.lastW > 0 && c.lastH > 0 {
+		return c.lastW, c.lastH
+	}
+	return 300, fallbackH
 }
 
 func (c *LineChart) nearestIndex(localX, w, h float32) int {
@@ -96,10 +123,10 @@ func (c *LineChart) Render(f *ui.Frame) ui.View {
 		chartH = 190
 	}
 
-	var plotW, plotH float32
-	plot := f.Div().FillW().H(chartH).Clip().Bg(th.SurfaceAlt).Radius(max(th.Radius-2, 4)).
+	var plot ui.View
+	plot = f.Div().FillW().H(chartH).Clip().Bg(th.SurfaceAlt).Radius(max(th.Radius-2, 4)).
 		OnPaint(func(ctx ui.PaintContext) {
-			plotW, plotH = ctx.W, ctx.H
+			c.lastW, c.lastH = ctx.W, ctx.H
 			px, py, pw, ph := c.plotArea(ctx.W, ctx.H)
 			minV, maxV := seriesRange(c.Series, false)
 			span := maxV - minV
@@ -190,26 +217,19 @@ func (c *LineChart) Render(f *ui.Frame) ui.View {
 			}
 		}).
 		OnPointerMove(func(lx, ly float32) {
-			if plotW <= 0 {
-				plotW = 300
+			w, h := c.resolvedSize(f, plot.ID(), chartH)
+			idx := c.nearestIndex(lx, w, h)
+			if idx >= 0 {
+				c.hoverActive = true
+				c.hoverIdx = idx
 			}
-			if plotH <= 0 {
-				plotH = chartH
-			}
-			c.hoverActive = true
-			c.hoverIdx = c.nearestIndex(lx, plotW, plotH)
 		}).
 		OnPointerLeave(func() {
 			c.hoverActive = false
 		}).
 		OnClickAt(func(lx, ly float32) {
-			if plotW <= 0 {
-				plotW = 300
-			}
-			if plotH <= 0 {
-				plotH = chartH
-			}
-			idx := c.nearestIndex(lx, plotW, plotH)
+			w, h := c.resolvedSize(f, plot.ID(), chartH)
+			idx := c.nearestIndex(lx, w, h)
 			if idx >= 0 {
 				c.SelectedIdx = idx
 				if c.OnSelect != nil {
@@ -236,6 +256,18 @@ type BarChart struct {
 
 	hoverActive bool
 	hoverIdx    int
+	lastW       float32
+	lastH       float32
+}
+
+// NewBarChart constructs a BarChart with no initial selection (SelectedIdx = -1).
+func NewBarChart(title string, values []float32, labels []string) *BarChart {
+	return &BarChart{
+		Title:       title,
+		Values:      values,
+		Labels:      labels,
+		SelectedIdx: -1,
+	}
 }
 
 // HoverIndex returns the currently hovered bar index, or -1 if none is hovered.
@@ -252,6 +284,16 @@ func (b *BarChart) plotArea(w, h float32) (px, py, pw, ph float32) {
 	pw = max(w-px-14, 1)
 	ph = max(h-py-28, 1)
 	return px, py, pw, ph
+}
+
+func (b *BarChart) resolvedSize(f *ui.Frame, plotID int, fallbackH float32) (w, h float32) {
+	if n := f.NodeAt(plotID); n != nil && n.OutW > 0 && n.OutH > 0 {
+		return n.OutW, n.OutH
+	}
+	if b.lastW > 0 && b.lastH > 0 {
+		return b.lastW, b.lastH
+	}
+	return 300, fallbackH
 }
 
 func (b *BarChart) barAt(localX, w, h float32) int {
@@ -277,10 +319,10 @@ func (b *BarChart) Render(f *ui.Frame) ui.View {
 		chartH = 190
 	}
 
-	var plotW, plotH float32
-	plot := f.Div().FillW().H(chartH).Clip().Bg(th.SurfaceAlt).Radius(max(th.Radius-2, 4)).
+	var plot ui.View
+	plot = f.Div().FillW().H(chartH).Clip().Bg(th.SurfaceAlt).Radius(max(th.Radius-2, 4)).
 		OnPaint(func(ctx ui.PaintContext) {
-			plotW, plotH = ctx.W, ctx.H
+			b.lastW, b.lastH = ctx.W, ctx.H
 			px, py, pw, ph := b.plotArea(ctx.W, ctx.H)
 			minV, maxV := seriesRange(b.Values, true)
 			span := maxV - minV
@@ -297,16 +339,20 @@ func (b *BarChart) Render(f *ui.Frame) ui.View {
 
 			n := len(b.Values)
 			if n == 0 {
+				msg := "No data"
+				mw, mh := ctx.MeasureText(th.FontBody, msg)
+				ctx.DrawText(th.FontBody, msg, px+(pw-mw)*0.5, py+(ph-mh)*0.5, th.TextMuted)
 				return
 			}
+			zeroY := py + ph*(1.0-(0-minV)/span)
 			slot := pw / float32(n)
 			barW := max(slot*0.62, 4)
 
 			for i, val := range b.Values {
-				norm := min(max((val-minV)/span, 0), 1)
-				bh := max(norm*ph, 2)
+				normY := py + ph*(1.0-min(max((val-minV)/span, 0), 1))
+				by := min(normY, zeroY)
+				bh := max(max(normY, zeroY)-by, 2)
 				bx := px + float32(i)*slot + (slot-barW)*0.5
-				by := py + ph - bh
 
 				col := accent
 				if b.hoverActive && i == b.hoverIdx {
@@ -340,26 +386,19 @@ func (b *BarChart) Render(f *ui.Frame) ui.View {
 			}
 		}).
 		OnPointerMove(func(lx, ly float32) {
-			if plotW <= 0 {
-				plotW = 300
+			w, h := b.resolvedSize(f, plot.ID(), chartH)
+			idx := b.barAt(lx, w, h)
+			if idx >= 0 {
+				b.hoverActive = true
+				b.hoverIdx = idx
 			}
-			if plotH <= 0 {
-				plotH = chartH
-			}
-			b.hoverActive = true
-			b.hoverIdx = b.barAt(lx, plotW, plotH)
 		}).
 		OnPointerLeave(func() {
 			b.hoverActive = false
 		}).
 		OnClickAt(func(lx, ly float32) {
-			if plotW <= 0 {
-				plotW = 300
-			}
-			if plotH <= 0 {
-				plotH = chartH
-			}
-			idx := b.barAt(lx, plotW, plotH)
+			w, h := b.resolvedSize(f, plot.ID(), chartH)
+			idx := b.barAt(lx, w, h)
 			if idx >= 0 {
 				b.SelectedIdx = idx
 				if b.OnSelect != nil {

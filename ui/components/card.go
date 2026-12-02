@@ -20,6 +20,9 @@ func Card(f *ui.Frame, title string, children ...ui.View) ui.View {
 // StatCard renders a compact metric summary tile with an accent bar, value readout, and subtitle.
 func StatCard(f *ui.Frame, label, value, subtitle string, accent [4]float32) ui.View {
 	th := f.Theme()
+	if accent[3] == 0 {
+		accent = th.Accent
+	}
 	return f.Div().Grow(1).Pad(14).Gap(6).
 		Bg(th.Surface).
 		Border(1, th.Border).
