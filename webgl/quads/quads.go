@@ -17,6 +17,7 @@ const (
 	ModeTextMask float32 = 1
 	ModeTexture  float32 = 2
 	ModeShadow   float32 = 3
+	ModeLine     float32 = 4
 )
 
 // QuadInstance is a tightly packed 96 byte per instance vertex payload (24 float32 values).
@@ -76,12 +77,13 @@ flat out vec4 vBgColor;
 flat out vec4 vBorderColor;
 flat out vec4 vStyle;
 out vec2 vUV;
+flat out vec4 vEnds;
 flat out vec4 vClip;
 out vec2 vPixelPos;
 
 void main() {
 	float mode = aStyle.w;
-	float pad = (mode < 0.5 || mode > 2.5) ? max(1.0, aStyle.z * 2.0) : 0.0;
+	float pad = (mode < 0.5 || (mode >= 2.5 && mode < 3.5)) ? max(1.0, aStyle.z * 2.0) : 0.0;
 	vec2 localPos = aUnitPos * (aBounds.zw + vec2(pad * 2.0));
 	vec2 center = aBounds.xy + aBounds.zw * 0.5;
 	vPixelPos = center + localPos;
@@ -95,6 +97,7 @@ void main() {
 	vBorderColor = aBorderColor;
 	vStyle = aStyle;
 	vUV = mix(aUV.xy, aUV.zw, aUnitPos + vec2(0.5));
+	vEnds = aUV;
 	vClip = aClip;
 }
 `
@@ -109,6 +112,7 @@ flat in vec4 vBgColor;
 flat in vec4 vBorderColor;
 flat in vec4 vStyle;
 in vec2 vUV;
+flat in vec4 vEnds;
 flat in vec4 vClip;
 in vec2 vPixelPos;
 
@@ -139,6 +143,18 @@ void main() {
 		vec4 tex = texture(uAtlas, vUV) * vBgColor;
 		if (tex.a <= 0.001) discard;
 		fragColor = tex;
+		return;
+	}
+
+	if (mode >= 3.5) {
+		vec2 pa = vPixelPos - vEnds.xy;
+		vec2 ba = vEnds.zw - vEnds.xy;
+		float denom = dot(ba, ba);
+		float h = denom > 0.0001 ? clamp(dot(pa, ba) / denom, 0.0, 1.0) : 0.0;
+		float d = length(pa - ba * h) - max(vStyle.x * 0.5, 0.5);
+		float a = (1.0 - smoothstep(-0.6, 0.6, d)) * vBgColor.a;
+		if (a <= 0.001) discard;
+		fragColor = vec4(vBgColor.rgb, a);
 		return;
 	}
 
@@ -404,6 +420,43 @@ func (r *Renderer) AddTextured(x, y, w, h, u0, v0, u1, v1 float32, tint [4]float
 		U0:   u0, V0: v0, U1: u1, V1: v1,
 		ClipX: clip.X, ClipY: clip.Y, ClipW: clip.W, ClipH: clip.H,
 	})
+}
+
+// AddLine appends an anti aliased rounded cap line segment from (x1, y1) to (x2, y2).
+func (r *Renderer) AddLine(x1, y1, x2, y2, thickness float32, col [4]float32) {
+	if col[3] <= 0 {
+		return
+	}
+	clip, ok := r.currentClip()
+	if !ok {
+		return
+	}
+	half := max(thickness*0.5, 0.5) + 1.0
+	minX := min(x1, x2) - half
+	minY := min(y1, y2) - half
+	maxX := max(x1, x2) + half
+	maxY := max(y1, y2) + half
+	w := maxX - minX
+	h := maxY - minY
+	if w <= 0 || h <= 0 || !intersectsPad(clip, minX, minY, w, h, 0) {
+		return
+	}
+	r.instances = append(r.instances, QuadInstance{
+		X: minX, Y: minY, W: w, H: h,
+		BgR: col[0], BgG: col[1], BgB: col[2], BgA: col[3],
+		BorderWidth: thickness,
+		Mode:        ModeLine,
+		U0:          x1, V0: y1, U1: x2, V1: y2,
+		ClipX: clip.X, ClipY: clip.Y, ClipW: clip.W, ClipH: clip.H,
+	})
+}
+
+// AddCircle appends an anti aliased filled circle centered at (cx, cy).
+func (r *Renderer) AddCircle(cx, cy, radius float32, col [4]float32) {
+	if radius <= 0 {
+		return
+	}
+	r.AddLine(cx, cy, cx, cy, radius*2, col)
 }
 
 // AddInstance appends a raw QuadInstance, automatically populating the active clip rectangle if

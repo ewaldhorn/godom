@@ -638,3 +638,103 @@ func TestAppLifecycleInputAndClose(t *testing.T) {
 		t.Fatal("expected listeners cleared on Close")
 	}
 }
+
+type sampleCustomComp struct {
+	text string
+}
+
+func (s *sampleCustomComp) Render(f *Frame) View {
+	th := f.Theme()
+	return f.Div().Pad(8).Bg(th.Surface).Child(f.Text(s.text).Color(th.Accent))
+}
+
+func TestThemeComponentPaintOverlayAndPointerEvents(t *testing.T) {
+	_, glVal := setupUIDOMAndGL(t)
+	gl := webgl.NewContext(dom.Handle(glVal))
+	cmd := webgl.NewCommandBuffer()
+	renderer, err := quads.NewRenderer(gl, cmd, 128)
+	if err != nil {
+		t.Fatalf("NewRenderer failed: %v", err)
+	}
+	textAtlas := atlas.New(gl, cmd, 512, 512)
+	cmd.Flush(gl)
+	defer func() {
+		textAtlas.Destroy(gl, cmd)
+		renderer.Destroy(cmd)
+		cmd.Flush(gl)
+	}()
+
+	f := NewFrame(32)
+	f.SetTheme(LightTheme())
+	if f.Theme().Background[0] < 0.9 {
+		t.Fatalf("expected LightTheme bright background, got %v", f.Theme().Background)
+	}
+
+	var moveX, moveY, clickX, clickY float32
+	left := false
+	painted := false
+	baseClicked := false
+	overlayClicked := false
+
+	var paintBox, overlayBox View
+	f.Div().Size(400, 300).Children(
+		f.Mount(&sampleCustomComp{text: "Custom"}),
+		func() View {
+			paintBox = f.Div().Size(120, 80).
+				OnPaint(func(ctx PaintContext) {
+					painted = true
+					ctx.FillRect(4, 4, 20, 10, 2, ctx.Theme.Accent)
+					ctx.DrawLine(0, 0, 50, 40, 2, ctx.Theme.Success)
+					ctx.DrawCircle(60, 40, 8, ctx.Theme.Warning)
+					ctx.DrawText(ctx.Theme.FontBody, "Ok", 10, 10, ctx.Theme.Text)
+				}).
+				OnPointerMove(func(lx, ly float32) {
+					moveX, moveY = lx, ly
+				}).
+				OnPointerLeave(func() {
+					left = true
+				}).
+				OnClickAt(func(lx, ly float32) {
+					clickX, clickY = lx, ly
+				}).
+				OnClick(func() {
+					baseClicked = true
+				})
+			return paintBox
+		}(),
+	)
+
+	// Positioned overlay positioned over bottom half of paintBox.
+	overlayBox = f.Overlay(
+		f.Div().Pos(50, 60).Size(100, 60).OnClick(func() {
+			overlayClicked = true
+		}),
+	)
+	_ = overlayBox
+
+	f.Layout(400, 300, 1.0, atlasMeasurer{textAtlas})
+	pn := f.NodeAt(paintBox.ID())
+
+	// Pointer move & leave & clickAt on unoccluded top portion of paintBox.
+	if changed, _ := f.UpdateHover(pn.OutX+12, pn.OutY+10); !changed || moveX != 12 || moveY != 10 {
+		t.Fatalf("expected local move (12, 10), got changed=%v (%v, %v)", changed, moveX, moveY)
+	}
+	if !f.DispatchClick(pn.OutX+14, pn.OutY+12) || clickX != 14 || clickY != 12 || !baseClicked {
+		t.Fatalf("expected ClickAt (14, 12) and OnClick fired, got (%v, %v, %v)", clickX, clickY, baseClicked)
+	}
+	if changed, _ := f.UpdateHover(-10, -10); !changed || !left {
+		t.Fatalf("expected OnPointerLeave on exit, got changed=%v left=%v", changed, left)
+	}
+
+	// Overlapping coordinate inside overlay (60, 80) must hit overlay instead of paintBox behind it.
+	if !f.DispatchClick(60, 80) || !overlayClicked {
+		t.Fatalf("expected overlay hit priority over main tree, overlayClicked=%v", overlayClicked)
+	}
+
+	// Render should invoke OnPaint and emit PaintContext lines/circles/text quads.
+	renderer.Begin(400, 300)
+	f.Render(renderer, textAtlas, 1.0)
+	if !painted || renderer.Count() < 4 {
+		t.Fatalf("expected OnPaint callback to run and emit quads, painted=%v count=%d", painted, renderer.Count())
+	}
+}

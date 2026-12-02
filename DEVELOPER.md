@@ -297,7 +297,7 @@ The [`webgl`](webgl/buffer.go) package provides a standalone batched WebGL2 comm
 
 #### `webgl/quads`
 
-The [`webgl/quads`](webgl/quads/quads.go) package layers a unified GLSL ES 3.00 instanced signed distance field renderer (`Renderer`) over `webgl`. Each `QuadInstance` is 96 bytes (`24` `float32` fields) and supports solid rounded boxes with Porter Duff composited borders (`ModeSolid`), alpha tinted text masks (`ModeTextMask`), RGBA textured quads (`ModeTexture`), directional blurred drop shadows (`ModeShadow`), nested per instance clipping (`PushClip` / `PopClip`), automatic GPU buffer growth, and `Destroy(cmd)` cleanup.
+The [`webgl/quads`](webgl/quads/quads.go) package layers a unified GLSL ES 3.00 instanced signed distance field renderer (`Renderer`) over `webgl`. Each `QuadInstance` is 96 bytes (`24` `float32` fields) and supports solid rounded boxes with Porter Duff composited borders (`ModeSolid`), alpha tinted text masks (`ModeTextMask`), RGBA textured quads (`ModeTexture`), directional blurred drop shadows (`ModeShadow`), rounded cap capsule lines and circles (`ModeLine`, `AddLine`, `AddCircle`), nested per instance clipping (`PushClip` / `PopClip`), automatic GPU buffer growth, and `Destroy(cmd)` cleanup.
 
 #### `webgl/atlas`
 
@@ -309,9 +309,19 @@ The [`webgl/atlas`](webgl/atlas/atlas.go) package rasterizes glyphs and text run
 
 The [`ui`](ui/tree.go) package builds a hybrid retained state and immediate mode layout layer reusing a flat arena on top of `webgl/quads` and `webgl/atlas`.
 
-* **Reusable arena and fluent builders ([`tree.go`](ui/tree.go))**: `Frame` holds a flat `[]Node` slice cleared and rewound each rendered frame (`Reset()`). Value type `View` builders and widgets (`Div`, `Spacer`, `Text`, `Button`, `TextInput`, `Toggle`, `Slider`, `Row`, `Col`, `Grow`, `Fill`, `Pad`, `Gap`, `Clip`, `ScrollY`, `BindScroll`, `Scrollbar`, `Wrap`, `LineGap`, `FocusKey`, `FocusBorder`, `Bg`, `HoverBg`, `Border`, `Radius`, `Shadow`, `OnClick`, `OnWheel`, `OnDrag`, `OnKey`, `Child`, `Children`) mutate the arena in place without heap allocations.
-* **Two pass layout, focus, and hit testing ([`layout.go`](ui/layout.go))**: `Layout` runs bottom up intrinsic measurement followed by recursive wrapped text sizing and top down Flexbox placement with freeze redistribution and immediate `ScrollY` clamping. `HitTest`, `UpdateHover`, `DispatchClick`, `DispatchWheel`, `StartDrag`, `DispatchDrag`, `CycleFocus`, and `DispatchKey` route pointer, wheel, drag, and keyboard events in reverse paint / tree order while respecting `Clip` bounds and scroll offsets.
-* **Dirty tracked lifecycle ([`app.go`](ui/app.go))**: `NewApp(canvas, renderFn)` wires pointer, window drag, wheel, keyboard (`Tab`, `Shift+Tab`, `Escape`, international character entry), and resize listeners and runs `Step()` inside `dom.StartLoop`. Clean idle frames skip layout, vertex generation, and WebGL2 flush completely, and `Close()` removes listeners and destroys GPU/atlas resources.
+* **Reusable arena, themes, and custom components ([`tree.go`](ui/tree.go), [`theme.go`](ui/theme.go))**: `Frame` holds a flat `[]Node` slice cleared and rewound each rendered frame (`Reset()`). Value type `View` builders, `Component` structs mounted via `f.Mount(c)`, `Theme` presets (`DarkTheme`, `LightTheme`), floating `f.Overlay(v)` layers positioned via `.Pos(x, y)`, and custom `.OnPaint(func(PaintContext))` callbacks mutate and render without heap allocations.
+* **Two pass layout, focus, and hit testing ([`layout.go`](ui/layout.go))**: `Layout` runs bottom up intrinsic measurement followed by recursive wrapped text sizing, Flexbox placement, and overlay layout. `HitTest`, `UpdateHover`, `DispatchClick`, `DispatchWheel`, `StartDrag`, `DispatchDrag`, `CycleFocus`, and `DispatchKey` route pointer, local `.OnClickAt` / `.OnPointerMove` / `.OnPointerLeave`, wheel, drag, and keyboard events across overlays first and then the main tree while respecting `Clip` bounds and scroll offsets.
+* **Dirty tracked lifecycle ([`app.go`](ui/app.go))**: `NewApp(canvas, renderFn)` wires pointer, window drag, wheel, keyboard (`Tab`, `Shift+Tab`, `Escape`, international character entry), and resize listeners and runs `Step()` inside `dom.StartLoop`. Clean idle frames skip layout, vertex generation, and WebGL2 flush completely; `SetTheme` switches palettes on demand; `Close()` removes listeners and destroys GPU/atlas resources.
+
+---
+
+### 9. `ui/components`
+
+The [`ui/components`](ui/components/button.go) package provides standard themed widgets built exclusively on public `ui` APIs (so custom user components enjoy identical capabilities):
+
+* **Display & actions ([`button.go`](ui/components/button.go), [`card.go`](ui/components/card.go))**: `Button` (`VariantPrimary`, `VariantSecondary`, `VariantGhost`, `VariantDanger`), `Badge`, `Divider`, `Card`, `StatCard`, and `ProgressBar`.
+* **Forms & overlays ([`controls.go`](ui/components/controls.go))**: `Checkbox`, `InputField`, `Tabs`, `Select` (dropdown menu via `Overlay`), and `Modal` (centered dialog over dimmed backdrop).
+* **Interactive charts ([`chart.go`](ui/components/chart.go))**: `LineChart` and `BarChart` rendered via `OnPaint` and `ModeLine` strokes with hover crosshairs, click selection, and inline value readouts.
 
 ---
 

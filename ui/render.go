@@ -15,16 +15,20 @@ func (m atlasMeasurer) MeasureText(font, text string, dpr float64) (w, h float32
 	return m.atlas.MeasureTextRun(font, text, dpr)
 }
 
-// Render emits instanced quad draw primitives for the laid out tree into renderer.
+// Render emits instanced quad draw primitives for the laid out tree and overlays into renderer.
 func (f *Frame) Render(renderer *quads.Renderer, textAtlas *atlas.Atlas, dpr float64) {
-	if f.root < 0 || f.root >= len(f.nodes) {
-		return
-	}
 	scale := float32(1.0)
 	if dpr > 0 && !math.IsInf(dpr, 0) {
 		scale = float32(dpr)
 	}
-	f.renderNode(f.root, renderer, textAtlas, dpr, scale)
+	if f.root >= 0 && f.root < len(f.nodes) {
+		f.renderNode(f.root, renderer, textAtlas, dpr, scale)
+	}
+	for _, oid := range f.overlays {
+		if oid >= 0 && oid < len(f.nodes) {
+			f.renderNode(oid, renderer, textAtlas, dpr, scale)
+		}
+	}
 }
 
 func (f *Frame) emitTextLine(renderer *quads.Renderer, textAtlas *atlas.Atlas, font, line string, x, y float32, dpr float64, scale float32, col [4]float32) float32 {
@@ -156,6 +160,26 @@ func (f *Frame) renderNode(id int, renderer *quads.Renderer, textAtlas *atlas.At
 				Bg: n.CaretColor,
 			})
 		}
+	}
+
+	if n.PaintIdx >= 0 && n.PaintIdx < len(f.paints) {
+		f.paints[n.PaintIdx](PaintContext{
+			X:        n.OutX,
+			Y:        n.OutY,
+			W:        n.OutW,
+			H:        n.OutH,
+			InnerX:   n.PadLeft,
+			InnerY:   n.PadTop,
+			InnerW:   innerW,
+			InnerH:   innerH,
+			DPR:      dpr,
+			Scale:    scale,
+			Hovered:  n.Hovered,
+			Focused:  n.FocusKey != "" && n.FocusKey == f.focusedKey,
+			Theme:    f.theme,
+			Renderer: renderer,
+			Atlas:    textAtlas,
+		})
 	}
 
 	for cid := n.FirstChild; cid != -1; cid = f.nodes[cid].NextSibling {

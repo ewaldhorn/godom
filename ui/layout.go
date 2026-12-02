@@ -15,18 +15,50 @@ func clampDim(val, minV, maxV float32) float32 {
 	return max(val, 0)
 }
 
-// Layout performs a two pass bottom up measurement and top down box placement across the tree.
+// Layout performs a two pass bottom up measurement and top down box placement across the tree
+// and any registered floating overlays.
 func (f *Frame) Layout(rootW, rootH float32, dpr float64, measurer TextMeasurer) {
-	if f.root < 0 || f.root >= len(f.nodes) {
-		return
-	}
+	w := max(rootW, 0)
+	h := max(rootH, 0)
 	f.lines = f.lines[:0]
 	f.flexMain = f.flexMain[:0]
 	f.flexLocked = f.flexLocked[:0]
 	f.measurer = measurer
 	f.dpr = dpr
-	f.measure(f.root, dpr, measurer)
-	f.place(f.root, 0, 0, max(rootW, 0), max(rootH, 0))
+	if f.root >= 0 && f.root < len(f.nodes) {
+		f.measure(f.root, dpr, measurer)
+		f.place(f.root, 0, 0, w, h)
+	}
+	for _, oid := range f.overlays {
+		if oid < 0 || oid >= len(f.nodes) {
+			continue
+		}
+		f.measure(oid, dpr, measurer)
+		on := &f.nodes[oid]
+		if on.HasPos {
+			ow := on.intrinsicW
+			if on.StyleW > 0 {
+				ow = on.StyleW
+			} else if on.FillW {
+				ow = w
+			}
+			ow = clampDim(ow, on.MinW, on.MaxW)
+			if f.subtreeHasWrap(oid) && on.StyleH <= 0 && !on.FillH {
+				f.resolveWrappedHeight(oid, ow)
+				on = &f.nodes[oid]
+			}
+			oh := on.intrinsicH
+			if on.StyleH > 0 {
+				oh = on.StyleH
+			} else if on.FillH {
+				oh = h
+			}
+			oh = clampDim(oh, on.MinH, on.MaxH)
+			f.place(oid, on.PosX, on.PosY, ow, oh)
+		} else {
+			f.place(oid, 0, 0, w, h)
+		}
+	}
 }
 
 func (f *Frame) wrapNodeText(id int, maxInnerW float32) (wrappedW, wrappedH float32) {
@@ -585,7 +617,16 @@ func (f *Frame) place(id int, x, y, w, h float32) {
 }
 
 // HitTest returns the topmost visible node index containing logical CSS coordinate (x, y), or -1.
+// Overlays are tested in reverse registration order ahead of the main tree.
 func (f *Frame) HitTest(x, y float32) int {
+	for i := len(f.overlays) - 1; i >= 0; i-- {
+		oid := f.overlays[i]
+		if oid >= 0 && oid < len(f.nodes) {
+			if hit := f.hitTestNode(oid, x, y); hit != -1 {
+				return hit
+			}
+		}
+	}
 	if f.root < 0 || f.root >= len(f.nodes) {
 		return -1
 	}
@@ -609,10 +650,16 @@ func (f *Frame) hitTestNode(id int, x, y float32) int {
 	return -1
 }
 
-// UpdateHover updates Hovered flags along the ancestor chain at (x, y) and reports whether the
-// active hover target changed and whether a pointer cursor should be displayed.
+// UpdateHover updates Hovered flags along the ancestor chain at (x, y), dispatches pointer
+// move and leave callbacks, and reports whether visuals changed and whether a pointer cursor
+// should be displayed.
 func (f *Frame) UpdateHover(x, y float32) (changed bool, pointerCursor bool) {
+	if cap(f.prevHover) < len(f.nodes) {
+		f.prevHover = make([]bool, len(f.nodes))
+	}
+	f.prevHover = f.prevHover[:len(f.nodes)]
 	for i := range f.nodes {
+		f.prevHover[i] = f.nodes[i].Hovered
 		f.nodes[i].Hovered = false
 	}
 
@@ -620,10 +667,10 @@ func (f *Frame) UpdateHover(x, y float32) (changed bool, pointerCursor bool) {
 	activeHover := -1
 	for cur := hit; cur != -1; cur = f.nodes[cur].Parent {
 		n := &f.nodes[cur]
-		if n.ClickIdx >= 0 || n.DragIdx >= 0 {
+		if n.ClickIdx >= 0 || n.ClickAtIdx >= 0 || n.DragIdx >= 0 {
 			pointerCursor = true
 		}
-		if n.HasHoverBg || n.ClickIdx >= 0 || n.DragIdx >= 0 {
+		if n.HasHoverBg || n.ClickIdx >= 0 || n.ClickAtIdx >= 0 || n.DragIdx >= 0 || n.MoveIdx >= 0 || n.LeaveIdx >= 0 {
 			n.Hovered = true
 			if activeHover == -1 {
 				activeHover = cur
@@ -631,7 +678,23 @@ func (f *Frame) UpdateHover(x, y float32) (changed bool, pointerCursor bool) {
 		}
 	}
 
-	changed = activeHover != f.lastHoverID
+	callbackFired := false
+	for i := range f.nodes {
+		n := &f.nodes[i]
+		if f.prevHover[i] && !n.Hovered && n.LeaveIdx >= 0 && n.LeaveIdx < len(f.leaves) {
+			f.leaves[n.LeaveIdx]()
+			callbackFired = true
+		}
+	}
+	for cur := hit; cur != -1; cur = f.nodes[cur].Parent {
+		n := &f.nodes[cur]
+		if n.MoveIdx >= 0 && n.MoveIdx < len(f.moves) {
+			f.moves[n.MoveIdx](x-n.OutX, y-n.OutY)
+			callbackFired = true
+		}
+	}
+
+	changed = activeHover != f.lastHoverID || callbackFired
 	f.lastHoverID = activeHover
 	return changed, pointerCursor
 }
@@ -643,7 +706,7 @@ func (f *Frame) CursorAt(x, y float32) string {
 		if n.KeyIdx >= 0 && n.FocusKey != "" {
 			return "text"
 		}
-		if n.ClickIdx >= 0 || n.DragIdx >= 0 {
+		if n.ClickIdx >= 0 || n.ClickAtIdx >= 0 || n.DragIdx >= 0 {
 			return "pointer"
 		}
 	}
@@ -678,14 +741,11 @@ func (f *Frame) walkTreePreorder(id int, fn func(id int, n *Node) bool) bool {
 
 // CycleFocus returns the next (or previous when reverse is true) FocusKey in tree order.
 func (f *Frame) CycleFocus(reverse bool) string {
-	if f.root < 0 || f.root >= len(f.nodes) {
-		return ""
-	}
 	first := ""
 	prev := ""
 	foundCurrent := false
 	result := ""
-	f.walkTreePreorder(f.root, func(_ int, n *Node) bool {
+	visit := func(_ int, n *Node) bool {
 		k := n.FocusKey
 		if k == "" {
 			return false
@@ -709,7 +769,18 @@ func (f *Frame) CycleFocus(reverse bool) string {
 			}
 		}
 		return false
-	})
+	}
+	done := false
+	if f.root >= 0 && f.root < len(f.nodes) {
+		done = f.walkTreePreorder(f.root, visit)
+	}
+	if !done {
+		for _, oid := range f.overlays {
+			if f.walkTreePreorder(oid, visit) {
+				break
+			}
+		}
+	}
 	if result != "" {
 		return result
 	}
@@ -721,18 +792,28 @@ func (f *Frame) CycleFocus(reverse bool) string {
 
 // DispatchKey delivers a keyboard key string to the node matching focusKey in tree order.
 func (f *Frame) DispatchKey(focusKey, key string) bool {
-	if focusKey == "" || f.root < 0 || f.root >= len(f.nodes) {
+	if focusKey == "" {
 		return false
 	}
 	handled := false
-	f.walkTreePreorder(f.root, func(_ int, n *Node) bool {
+	visit := func(_ int, n *Node) bool {
 		if n.FocusKey == focusKey && n.KeyIdx >= 0 && n.KeyIdx < len(f.keys) {
 			f.keys[n.KeyIdx](key)
 			handled = true
 			return true
 		}
 		return false
-	})
+	}
+	if f.root >= 0 && f.root < len(f.nodes) {
+		if f.walkTreePreorder(f.root, visit) {
+			return handled
+		}
+	}
+	for _, oid := range f.overlays {
+		if f.walkTreePreorder(oid, visit) {
+			return handled
+		}
+	}
 	return handled
 }
 
@@ -763,11 +844,20 @@ func (f *Frame) DispatchDrag(nodeID int, x, y float32) bool {
 	return true
 }
 
-// DispatchClick invokes the nearest click handler along the ancestor chain at (x, y).
+// DispatchClick invokes the nearest click or positional click handler along the ancestor chain at (x, y).
 func (f *Frame) DispatchClick(x, y float32) bool {
 	for cur := f.HitTest(x, y); cur != -1; cur = f.nodes[cur].Parent {
-		if idx := f.nodes[cur].ClickIdx; idx >= 0 && idx < len(f.clicks) {
+		n := &f.nodes[cur]
+		fired := false
+		if idx := n.ClickIdx; idx >= 0 && idx < len(f.clicks) {
 			f.clicks[idx]()
+			fired = true
+		}
+		if idx := n.ClickAtIdx; idx >= 0 && idx < len(f.clicksAt) {
+			f.clicksAt[idx](x-n.OutX, y-n.OutY)
+			fired = true
+		}
+		if fired {
 			return true
 		}
 	}

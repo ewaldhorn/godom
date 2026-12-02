@@ -105,12 +105,19 @@ type Node struct {
 	ShowCaret        bool
 	CaretColor       [4]float32
 
-	FocusKey string
-	ClickIdx int
-	WheelIdx int
-	KeyIdx   int
-	DragIdx  int
-	Hovered  bool
+	HasPos     bool
+	PosX, PosY float32
+
+	FocusKey   string
+	ClickIdx   int
+	ClickAtIdx int
+	MoveIdx    int
+	LeaveIdx   int
+	PaintIdx   int
+	WheelIdx   int
+	KeyIdx     int
+	DragIdx    int
+	Hovered    bool
 
 	textW      float32
 	textH      float32
@@ -128,11 +135,18 @@ type Node struct {
 type Frame struct {
 	nodes       []Node
 	lines       []textLine
+	overlays    []int
 	root        int
+	theme       Theme
 	clicks      []func()
+	clicksAt    []func(x, y float32)
+	moves       []func(x, y float32)
+	leaves      []func()
+	paints      []func(PaintContext)
 	wheels      []func(float32)
 	keys        []func(string)
 	drags       []func(relX, relY float32)
+	prevHover   []bool
 	flexMain    []float32
 	flexLocked  []bool
 	focusedKey  string
@@ -150,11 +164,18 @@ func NewFrame(initialCap ...int) *Frame {
 	return &Frame{
 		nodes:       make([]Node, 0, capNodes),
 		lines:       make([]textLine, 0, 64),
+		overlays:    make([]int, 0, 4),
 		root:        -1,
+		theme:       DarkTheme(),
 		clicks:      make([]func(), 0, 32),
+		clicksAt:    make([]func(float32, float32), 0, 8),
+		moves:       make([]func(float32, float32), 0, 8),
+		leaves:      make([]func(), 0, 8),
+		paints:      make([]func(PaintContext), 0, 8),
 		wheels:      make([]func(float32), 0, 8),
 		keys:        make([]func(string), 0, 8),
 		drags:       make([]func(float32, float32), 0, 8),
+		prevHover:   make([]bool, 0, capNodes),
 		flexMain:    make([]float32, 0, 32),
 		flexLocked:  make([]bool, 0, 32),
 		lastHoverID: -1,
@@ -165,19 +186,56 @@ func NewFrame(initialCap ...int) *Frame {
 func (f *Frame) Reset() {
 	clear(f.nodes)
 	clear(f.clicks)
+	clear(f.clicksAt)
+	clear(f.moves)
+	clear(f.leaves)
+	clear(f.paints)
 	clear(f.wheels)
 	clear(f.keys)
 	clear(f.drags)
 	f.nodes = f.nodes[:0]
 	f.lines = f.lines[:0]
+	f.overlays = f.overlays[:0]
 	f.clicks = f.clicks[:0]
+	f.clicksAt = f.clicksAt[:0]
+	f.moves = f.moves[:0]
+	f.leaves = f.leaves[:0]
+	f.paints = f.paints[:0]
 	f.wheels = f.wheels[:0]
 	f.keys = f.keys[:0]
 	f.drags = f.drags[:0]
+	f.prevHover = f.prevHover[:0]
 	f.flexMain = f.flexMain[:0]
 	f.flexLocked = f.flexLocked[:0]
 	f.root = -1
 	f.lastHoverID = -1
+}
+
+// Theme returns the active Theme for this Frame.
+func (f *Frame) Theme() Theme { return f.theme }
+
+// SetTheme sets the active Theme for this Frame.
+func (f *Frame) SetTheme(t Theme) { f.theme = t }
+
+// Mount renders a Component into this Frame and returns its resulting View.
+func (f *Frame) Mount(c Component) View {
+	if c == nil {
+		return f.Div()
+	}
+	return c.Render(f)
+}
+
+// Overlay registers v as a floating overlay root laid out above the main UI tree.
+// Overlays escape parent Clip bounds, render last, and receive pointer hit tests first.
+func (f *Frame) Overlay(v View) View {
+	if v.f != f || v.id < 0 || v.id >= len(f.nodes) {
+		return v
+	}
+	if f.root == v.id {
+		f.root = -1
+	}
+	f.overlays = append(f.overlays, v.id)
+	return v
 }
 
 // NodeCount returns the number of UI nodes allocated in the current frame.
@@ -221,6 +279,10 @@ func (f *Frame) addNode(n Node) View {
 	n.PrevSibling = -1
 	n.FirstLine = -1
 	n.ClickIdx = -1
+	n.ClickAtIdx = -1
+	n.MoveIdx = -1
+	n.LeaveIdx = -1
+	n.PaintIdx = -1
 	n.WheelIdx = -1
 	n.KeyIdx = -1
 	n.DragIdx = -1
@@ -819,6 +881,52 @@ func (v View) OnDrag(fn func(relX, relY float32)) View {
 	if n := v.node(); n != nil && fn != nil {
 		n.DragIdx = len(v.f.drags)
 		v.f.drags = append(v.f.drags, fn)
+	}
+	return v
+}
+
+// Pos fixes the top left viewport position of an Overlay root.
+func (v View) Pos(x, y float32) View {
+	if n := v.node(); n != nil {
+		n.HasPos = true
+		n.PosX = x
+		n.PosY = y
+	}
+	return v
+}
+
+// OnPaint registers a custom drawing callback invoked after box/text emission and before children.
+func (v View) OnPaint(fn func(PaintContext)) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.PaintIdx = len(v.f.paints)
+		v.f.paints = append(v.f.paints, fn)
+	}
+	return v
+}
+
+// OnClickAt registers a click callback receiving local CSS coordinates relative to this view.
+func (v View) OnClickAt(fn func(localX, localY float32)) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.ClickAtIdx = len(v.f.clicksAt)
+		v.f.clicksAt = append(v.f.clicksAt, fn)
+	}
+	return v
+}
+
+// OnPointerMove registers a hover callback receiving local CSS coordinates relative to this view.
+func (v View) OnPointerMove(fn func(localX, localY float32)) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.MoveIdx = len(v.f.moves)
+		v.f.moves = append(v.f.moves, fn)
+	}
+	return v
+}
+
+// OnPointerLeave registers a callback invoked when pointer hover leaves this view.
+func (v View) OnPointerLeave(fn func()) View {
+	if n := v.node(); n != nil && fn != nil {
+		n.LeaveIdx = len(v.f.leaves)
+		v.f.leaves = append(v.f.leaves, fn)
 	}
 	return v
 }

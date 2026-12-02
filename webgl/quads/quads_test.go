@@ -237,3 +237,37 @@ func TestHardenedQuadsResizeOverflowClipAndDestroy(t *testing.T) {
 		t.Fatalf("expected 6 resources deleted on Destroy, got %d", deleted)
 	}
 }
+
+func TestAddLineAndCircle(t *testing.T) {
+	if got := unsafe.Sizeof(QuadInstance{}); got != 96 {
+		t.Fatalf("QuadInstance size changed to %d, want 96", got)
+	}
+
+	r := &Renderer{
+		width:     400,
+		height:    300,
+		instances: make([]QuadInstance, 0, 8),
+		clipStack: make([]Rect, 0, 4),
+	}
+	r.Begin(400, 300)
+	r.PushClip(0, 0, 200, 200)
+	r.AddLine(10, 20, 110, 80, 4, [4]float32{0.2, 0.8, 1.0, 1.0})
+	r.AddCircle(50, 60, 12, [4]float32{1.0, 0.5, 0.0, 1.0})
+	// Out of clip line should be culled.
+	r.AddLine(250, 250, 300, 300, 3, [4]float32{1, 1, 1, 1})
+	// Zero alpha or zero radius should be skipped.
+	r.AddLine(10, 10, 50, 50, 2, [4]float32{1, 1, 1, 0})
+	r.AddCircle(50, 50, 0, [4]float32{1, 1, 1, 1})
+
+	if r.Count() != 2 {
+		t.Fatalf("expected 2 clipped line/circle instances, got %d", r.Count())
+	}
+	line := r.instances[0]
+	if line.Mode != ModeLine || line.BorderWidth != 4 || line.U0 != 10 || line.V0 != 20 || line.U1 != 110 || line.V1 != 80 {
+		t.Fatalf("unexpected line instance fields: %+v", line)
+	}
+	circ := r.instances[1]
+	if circ.Mode != ModeLine || circ.BorderWidth != 24 || circ.U0 != 50 || circ.V0 != 60 || circ.U1 != 50 || circ.V1 != 60 {
+		t.Fatalf("unexpected circle instance fields: %+v", circ)
+	}
+}

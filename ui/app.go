@@ -20,6 +20,7 @@ type App struct {
 	atlas    *atlas.Atlas
 	frame    *Frame
 
+	theme      Theme
 	clearColor [4]float32
 	renderFn   func(*Frame)
 	dirty      bool
@@ -106,6 +107,7 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 	textAtlas := atlas.New(gl, cmd, atlas.DefaultSize, atlas.DefaultSize)
 	cmd.Flush(gl)
 
+	theme := DarkTheme()
 	app := &App{
 		canvas:     canvas,
 		gl:         gl,
@@ -113,7 +115,8 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 		renderer:   renderer,
 		atlas:      textAtlas,
 		frame:      NewFrame(),
-		clearColor: [4]float32{0.04, 0.05, 0.09, 1.0},
+		theme:      theme,
+		clearColor: theme.Background,
 		renderFn:   renderFn,
 		dirty:      true,
 		dragNodeID: -1,
@@ -261,6 +264,16 @@ func NewApp(canvas dom.Handle, renderFn func(*Frame)) (*App, error) {
 	return app, nil
 }
 
+// Theme returns the active Theme applied to each rendered Frame.
+func (a *App) Theme() Theme { return a.theme }
+
+// SetTheme updates the active Theme, syncs the framebuffer clear color, and marks the UI dirty.
+func (a *App) SetTheme(t Theme) {
+	a.theme = t
+	a.clearColor = t.Background
+	a.MarkDirty()
+}
+
 // SetClearColor sets the framebuffer background RGBA color cleared before each rendered frame.
 func (a *App) SetClearColor(r, g, b, alpha float32) {
 	a.clearColor = [4]float32{r, g, b, alpha}
@@ -318,6 +331,7 @@ func (a *App) Step() bool {
 	a.dirty = false
 	a.atlas.ResetIfFull()
 	a.frame.Reset()
+	a.frame.SetTheme(a.theme)
 	a.frame.SetFocusedKey(a.focusedKey)
 	a.renderFn(a.frame)
 
