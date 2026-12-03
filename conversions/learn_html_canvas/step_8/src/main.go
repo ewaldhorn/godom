@@ -6,6 +6,7 @@ import "github.com/ewaldhorn/godom/dom"
 const (
 	canvasWidth  = 800
 	canvasHeight = 600
+	isDebugging  = true
 )
 
 // ------------------------------------------------------------------------------------------------
